@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="ldiag banner" width="100%">
+</p>
+
 # ldiag
 
 A small command-line tool that checks what's heating up, filling up, or slowing down your Linux machine.
