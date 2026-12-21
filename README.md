@@ -73,7 +73,7 @@ Packaging manifests are included in [`packaging/`](packaging/) and ready for the
 | :--- | :--- | :--- |
 | **PyPI** | Live on [PyPI](https://pypi.org/project/ldiag-cli/) | `pipx install ldiag-cli` or `pip install ldiag-cli` |
 | **npm** | Live on [npm](https://www.npmjs.com/package/ldiag-cli) | `npx ldiag-cli` or `npm install -g ldiag-cli` |
-| **Homebrew** | [`packaging/homebrew/ldiag.rb`](packaging/homebrew/ldiag.rb) | `brew install itsadityapidurkar/ldiag/ldiag` |
+| **Homebrew** | Live on [homebrew-ldiag](https://github.com/itsadityapidurkar/homebrew-ldiag) | `brew install itsadityapidurkar/ldiag/ldiag` |
 | **Arch Linux (AUR)** | [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) | `yay -S ldiag` |
 | **Fedora (COPR / RPM)** | [`packaging/fedora/ldiag.spec`](packaging/fedora/ldiag.spec) | `sudo dnf copr enable itsadityapidurkar/ldiag && sudo dnf install ldiag` |
 | **Flathub (Flatpak)** | [`packaging/flatpak/`](packaging/flatpak/) | `flatpak install flathub io.github.itsadityapidurkar.ldiag` |
