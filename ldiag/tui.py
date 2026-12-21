@@ -855,4 +855,7 @@ def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
 
 def run(interval: float = 2.0, privileged: bool = False) -> int:
     """Launch full-screen curses UI; restores terminal cleanly on exit."""
-    return curses.wrapper(_curses_main, interval, privileged)
+    try:
+        return curses.wrapper(_curses_main, interval, privileged)
+    except KeyboardInterrupt:
+        return 0

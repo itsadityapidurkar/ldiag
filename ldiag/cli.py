@@ -274,38 +274,41 @@ def main(argv: list[str] | None = None) -> int:
             _render_bench(entry)
         return 0
 
-    # Plain `ldiag` in an interactive terminal opens the alternate-screen TUI
-    if cmd is None and not as_json and sys.stdout.isatty() and sys.stdin.isatty():
-        return tui.run(interval=2.0, privileged=privileged)
+    try:
+        # Plain `ldiag` in an interactive terminal opens the alternate-screen TUI
+        if cmd is None and not as_json and sys.stdout.isatty() and sys.stdin.isatty():
+            return tui.run(interval=2.0, privileged=privileged)
 
-    if cmd in ("tui", "watch"):
-        return tui.run(interval=float(getattr(args, "interval", 2.0)), privileged=privileged)
+        if cmd in ("tui", "watch"):
+            return tui.run(interval=float(getattr(args, "interval", 2.0)), privileged=privileged)
 
-    cmd = cmd or "diagnose"
+        cmd = cmd or "diagnose"
 
-    if cmd in SUBCMD_MAP:
-        mod_name = SUBCMD_MAP[cmd]
-        payload = engine.run_one(mod_name, privileged=privileged)
-        if as_json:
-            print(json.dumps(payload, indent=2))
+        if cmd in SUBCMD_MAP:
+            mod_name = SUBCMD_MAP[cmd]
+            payload = engine.run_one(mod_name, privileged=privileged)
+            if as_json:
+                print(json.dumps(payload, indent=2))
+            else:
+                RENDERERS[mod_name](payload["data"])
+            return 0
+
+        report = engine.run_all(privileged=privileged)
+        md_target = getattr(args, "md", None)
+        if md_target is not None:
+            md = actions.render_markdown(report)
+            if md_target == "-":
+                print(md)
+            else:
+                with open(md_target, "w", encoding="utf-8") as fh:
+                    fh.write(md)
+                print(f"Saved Markdown report to {md_target}")
+        elif as_json:
+            print(json.dumps(report, indent=2))
+        elif cmd == "fix":
+            _render_fix(report)
         else:
-            RENDERERS[mod_name](payload["data"])
+            _render_diagnose(report)
         return 0
-
-    report = engine.run_all(privileged=privileged)
-    md_target = getattr(args, "md", None)
-    if md_target is not None:
-        md = actions.render_markdown(report)
-        if md_target == "-":
-            print(md)
-        else:
-            with open(md_target, "w", encoding="utf-8") as fh:
-                fh.write(md)
-            print(f"Saved Markdown report to {md_target}")
-    elif as_json:
-        print(json.dumps(report, indent=2))
-    elif cmd == "fix":
-        _render_fix(report)
-    else:
-        _render_diagnose(report)
-    return 0
+    except KeyboardInterrupt:
+        return 0
