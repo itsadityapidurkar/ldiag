@@ -1,0 +1,13 @@
+[project]
+name = "ldiag"
+version = "0.1.0"
+description = "Checks what's slowing down, heating up, or filling up your Linux machine. Python stdlib only."
+requires-python = ">=3.10"
+readme = "README.md"
+
+[project.scripts]
+ldiag = "ldiag.cli:main"
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"

@@ -1,0 +1,858 @@
+"""Zero-dependency full-screen curses TUI for ldiag (alternate screen buffer)."""
+
+from __future__ import annotations
+
+import curses
+import json
+import time
+from collections import deque
+from datetime import datetime
+from typing import Any
+
+from ldiag import __version__, actions, bench, engine
+from ldiag.rates import RateTracker
+
+SPARK_UNICODE = "▁▂▃▄▅▆▇█"
+
+TABS = [
+    ("Overview", "overview"),
+    ("Thermals", "thermals"),
+    ("Storage", "storage"),
+    ("Memory", "memory"),
+    ("CPU/GPU", "cpu_gpu"),
+    ("Services", "services"),
+    ("Network", "network"),
+    ("Fixes", "fixes"),
+    ("Bench", "bench"),
+]
+
+_CMD_PREFIXES = ("sudo ", "systemctl ", "rm ", "apt ", "journalctl ", "cat ", "df ", "swapon ")
+_APP_SORTS = ("rss", "cpu", "procs")
+_FS_SORTS = ("use_pct", "avail_kb")
+
+
+def health_score(summary: dict[str, int]) -> int:
+    score = 100 - summary.get("CRIT", 0) * 25 - summary.get("WARN", 0) * 10 - summary.get("INFO", 0) * 2
+    return max(0, min(100, score))
+
+
+def sparkline(values: list[float], max_val: float = 100.0, width: int = 20) -> str:
+    if not values:
+        return ""
+    tail = values[-width:]
+    scale = max(max_val, max(tail), 1.0)
+    out = []
+    for v in tail:
+        idx = int(round((max(0.0, v) / scale) * (len(SPARK_UNICODE) - 1)))
+        idx = max(0, min(len(SPARK_UNICODE) - 1, idx))
+        out.append(SPARK_UNICODE[idx])
+    return "".join(out)
+
+
+def _bar(pct: float, width: int = 18) -> str:
+    clamped = max(0.0, min(100.0, pct))
+    filled = int(round((clamped / 100.0) * width))
+    return "█" * filled + "░" * (width - filled)
+
+
+def _is_shell_cmd(text: str) -> bool:
+    return text.strip().startswith(_CMD_PREFIXES)
+
+
+def _clean_gpu_name(name: str) -> str:
+    for prefix in ("VGA compatible controller: ", "3D controller: ", "Display controller: "):
+        if name.startswith(prefix):
+            return name[len(prefix) :]
+    return name
+
+
+def _build_lines(
+    report: dict[str, Any],
+    tab_key: str,
+    warn_only: bool,
+    hist_ram: list[float],
+    hist_temp: list[float],
+    hist_io: list[float],
+    rates: dict[str, Any] | None = None,
+    app_sort: str = "rss",
+    fs_sort: str = "use_pct",
+    disk_hogs: list[dict[str, Any]] | None = None,
+    bench_result: dict[str, Any] | None = None,
+    search: str = "",
+) -> list[tuple[str, int, dict[str, Any] | None]]:
+    """Return list of (text, color_pair_id, optional_metadata) rows for the active tab."""
+    rows: list[tuple[str, int, dict[str, Any] | None]] = []
+    checks = report["checks"]
+    rt = rates or {}
+
+    def add(text: str, cp: int = 0, meta: dict[str, Any] | None = None) -> None:
+        rows.append((text, cp, meta))
+
+    def add_findings(items: list[dict[str, str]]) -> None:
+        filtered = [f for f in items if (not warn_only or f["severity"] in ("CRIT", "WARN"))]
+        if not filtered:
+            add("  No matching findings.", 5)
+            return
+        for item in filtered:
+            sev = item["severity"]
+            cp = 4 if sev == "CRIT" else 3 if sev == "WARN" else 2 if sev == "OK" else 1
+            tag = "[ OK ]" if sev == "OK" else f"[{sev:<4}]"
+            meta = {"kind": "finding", "item": item}
+            add(f"  {tag} {item['title']}  ({item['category']})", cp, meta)
+            if item.get("detail"):
+                add(f"         {item['detail']}", 0, meta)
+            if item.get("fix"):
+                prefix = "$ " if _is_shell_cmd(item["fix"]) else "Tip: "
+                add(f"         {prefix}{item['fix']}", 5, meta)
+
+    if tab_key == "overview":
+        mem = checks["memory"]
+        th = checks["thermals"]
+        st = checks["storage"]
+        cg = checks["cpu_gpu"]
+        max_t = max((t["temp_c"] for t in th["temps"]), default=0.0)
+        io_psi = mem["psi_io"].get("full", {}).get("avg300", 0.0)
+        root_fs = next((f for f in st["filesystems"] if f["mount"] == "/"), None)
+        boot_fs = next((f for f in st["filesystems"] if f["mount"] == "/boot"), None)
+        cpu_pct = rt.get("cpu_pct", 0.0)
+
+        add("  Live Metrics", 1)
+        c_cp = 2 if cpu_pct < 60 else 3 if cpu_pct < 85 else 4
+        add(f"    CPU   {_bar(cpu_pct)}  {cpu_pct:>5.1f}%  load {' '.join(cg['loadavg'])}", c_cp)
+        ram_cp = 2 if mem["used_pct"] < 75 else 3 if mem["used_pct"] < 88 else 4
+        add(f"    RAM   {_bar(mem['used_pct'])}  {mem['used_pct']:>5.1f}%  avail {mem['available_mib']:>6.0f} MiB   {sparkline(hist_ram, 100.0, 18)}", ram_cp)
+        t_cp = 2 if max_t < 75 else 3 if max_t < 88 else 4
+        add(f"    TEMP  {_bar(min(100.0, max_t))}  {max_t:>5.1f} C  peak sensor        {sparkline(hist_temp, 100.0, 18)}", t_cp)
+        io_cp = 2 if io_psi < 2 else 3 if io_psi < 5 else 4
+        add(
+            f"    IO    {_bar(min(100.0, io_psi * 10))}  {io_psi:>5.2f}%  "
+            f"R {rt.get('disk_read_mbs', 0.0):>5.1f}  W {rt.get('disk_write_mbs', 0.0):>5.1f} MB/s  {sparkline(hist_io, 10.0, 12)}",
+            io_cp,
+        )
+        add(f"    NET   rx {rt.get('net_rx_kbs', 0.0):>7.1f} KB/s   tx {rt.get('net_tx_kbs', 0.0):>7.1f} KB/s   dirty {mem['dirty_mib']:.1f} MiB", 0)
+        if root_fs:
+            r_cp = 2 if root_fs["use_pct"] < 75 else 3 if root_fs["use_pct"] < 90 else 4
+            add(f"    /     {_bar(root_fs['use_pct'])}  {root_fs['use_pct']:>5.0f}%  {root_fs['avail_kb'] / (1024*1024):>5.1f} GiB free", r_cp)
+        if boot_fs:
+            b_cp = 2 if boot_fs["use_pct"] < 80 else 4
+            add(f"    /boot {_bar(boot_fs['use_pct'])}  {boot_fs['use_pct']:>5.0f}%  {boot_fs['avail_kb'] / 1024:>5.0f} MiB free", b_cp)
+        if th["fans"]:
+            add("    FANS  " + "   ".join(f"{f['label']}={f['rpm']} RPM" for f in th["fans"]), 0)
+        add("", 0)
+        add("  Findings" + (" (WARN/CRIT only)" if warn_only else ""), 1)
+        add_findings(report["findings"])
+
+    elif tab_key == "thermals":
+        th = checks["thermals"]
+        add("  Fans", 1)
+        if th["fans"]:
+            for f in th["fans"]:
+                name = f"{f['chip']}/{f['label']}"
+                add(f"    {name:<22} {f['rpm']:>6} RPM", 2 if f["rpm"] > 0 else 3)
+        else:
+            add("    No fan RPM sensors exposed by hwmon.", 5)
+        add("", 0)
+        add("  Temperature Sensors", 1)
+        for t in th["temps"]:
+            name = f"{t['chip']}/{t['label']}"
+            crit = f"  (crit {t['crit_c']} C)" if t.get("crit_c") else ""
+            cp = 4 if (t.get("crit_c") and t["temp_c"] >= t["crit_c"] - 5) else 3 if t["temp_c"] >= 80 else 2
+            add(f"    {name:<22} {t['temp_c']:>5.1f} C{crit}", cp)
+        add("", 0)
+        add("  Findings", 1)
+        add_findings(th["findings"])
+
+    elif tab_key == "storage":
+        st = checks["storage"]
+        add(f"  NVMe & Live I/O   (R {rt.get('disk_read_mbs', 0.0):.1f} MB/s  W {rt.get('disk_write_mbs', 0.0):.1f} MB/s)", 1)
+        for d in st["nvme"]:
+            add(f"    {d['device']}: {d['model']}   fw={d['firmware']}   state={d['state']}", 0)
+        add(f"    fstrim.timer: {st['fstrim_timer']}   [d:DiskHogs  b:WriteBench  c:Cleanup  o:Sort({fs_sort})]", 5)
+        if bench_result is not None:
+            if bench_result.get("ok"):
+                add(
+                    f"    LAST BENCH: {bench_result['write_mbs']} MB/s ({bench_result['size_mb']} MiB in {bench_result['elapsed_s']}s, temp file deleted)",
+                    2 if bench_result["write_mbs"] >= 300 else 3,
+                )
+            else:
+                add(f"    LAST BENCH FAILED: {bench_result.get('error', 'unknown')}", 4)
+        add("", 0)
+        add(f"  Filesystems  (sorted by {fs_sort})", 1)
+        fs_list = sorted(
+            st["filesystems"],
+            key=lambda f: f["use_pct"] if fs_sort == "use_pct" else f["avail_kb"],
+            reverse=(fs_sort == "use_pct"),
+        )
+        for fs in fs_list:
+            avail_g = fs["avail_kb"] / (1024 * 1024)
+            cp = 4 if fs["use_pct"] >= 90 else 3 if fs["use_pct"] >= 75 else 2
+            add(f"    {fs['mount']:<12} {_bar(fs['use_pct'], 16)}  {fs['use_pct']:>3}%  {avail_g:>6.1f} GiB free  ({fs['fstype']})", cp, {"kind": "fs", "item": fs})
+        add("", 0)
+        if disk_hogs is not None:
+            add("  Biggest Folders (~ and ~/.cache)", 1)
+            for h in disk_hogs:
+                add(f"    {h['size']:>10}   {h['path']}", 0, {"kind": "dir", "item": h})
+            add("", 0)
+        add("  Device I/O Latency (since boot)", 1)
+        for ds in st["diskstats"]:
+            if ds["reads"] > 0 or ds["writes"] > 0:
+                cp = 3 if ds["avg_write_ms"] >= 50 else 0
+                add(f"    {ds['label']:<18} avg_r={ds['avg_read_ms']:>6.2f} ms   avg_w={ds['avg_write_ms']:>6.2f} ms   writes={ds['writes']}", cp)
+        add("", 0)
+        add("  LUKS / crypttab", 1)
+        for c in st["crypttab"]:
+            add(f"    {c['name']}: {c['options']}", 0)
+        for name, tbl in st.get("dm_tables", {}).items():
+            add(f"    dmsetup {name}: {tbl}", 1)
+        for dev, sm in st.get("smart", {}).items():
+            add(f"    SMART {dev}: {sm}", 2)
+        add("", 0)
+        add("  Findings", 1)
+        add_findings(st["findings"])
+
+    elif tab_key == "memory":
+        mem = checks["memory"]
+        add("  RAM Usage", 1)
+        m_cp = 2 if mem["used_pct"] < 75 else 3 if mem["used_pct"] < 88 else 4
+        add(f"    {_bar(mem['used_pct'], 22)}  {mem['used_pct']:>5.1f}%  avail {mem['available_mib']:.0f} / {mem['total_mib']:.0f} MiB  dirty {mem['dirty_mib']:.1f} MiB", m_cp)
+        add("", 0)
+        add("  Swap Devices", 1)
+        for sw in mem["swaps"]:
+            sz = sw["size_kb"] / (1024 * 1024)
+            us = sw["used_kb"] / 1024
+            add(f"    {sw['name']:<16} {sz:>5.1f} GiB   used={us:>6.1f} MiB   prio={sw['priority']}", 2 if "zram" in sw["name"] else 0)
+        add("", 0)
+        vm = mem["sysctls"]
+        add("  VM Sysctls", 1)
+        add(f"    swappiness={vm['vm.swappiness']}   dirty_bytes={vm['vm.dirty_bytes']}   dirty_bg_bytes={vm['vm.dirty_background_bytes']}   vfs_cache_pressure={vm['vm.vfs_cache_pressure']}", 0)
+        add("", 0)
+        add(f"  Top Apps  [o:Sort({app_sort})  Enter:Details  x:KillLeadPID]", 1)
+        sort_key = {"rss": lambda a: a["rss_mib"], "cpu": lambda a: a.get("cpu_pct", 0.0), "procs": lambda a: a["procs"]}.get(app_sort, lambda a: a["rss_mib"])
+        sorted_apps = sorted(mem["top_apps"], key=sort_key, reverse=True)
+        max_rss = max((a["rss_mib"] for a in sorted_apps), default=1.0)
+        for app in sorted_apps:
+            unit = "proc " if app["procs"] == 1 else "procs"
+            pct = (app["rss_mib"] / max_rss) * 100.0 if max_rss else 0.0
+            cpu_p = app.get("cpu_pct", 0.0)
+            add(
+                f"    {app['app']:<17} {app['rss_mib']:>7.1f} MiB  {cpu_p:>5.1f}%  ({app['procs']:>2} {unit})  {_bar(pct, 12)}",
+                3 if cpu_p >= 60.0 else 0,
+                {"kind": "app", "item": app},
+            )
+        add("", 0)
+        add("  Findings", 1)
+        add_findings(mem["findings"])
+
+    elif tab_key == "cpu_gpu":
+        cg = checks["cpu_gpu"]
+        th = cg.get("throttle", {})
+        add("  CPU & Power   [p:CyclePowerProfile]", 1)
+        add(f"    Model:    {cg['model']}", 0)
+        add(f"    Scaling:  driver={cg['driver']}   governor={cg['governor']}   epp={cg['epp']}", 0)
+        add(f"    Profile:  {cg['power_profile']}   Load: {' '.join(cg['loadavg'])}   Throttle: core={th.get('core_throttle_events', 0)} pkg={th.get('package_throttle_events', 0)}", 0)
+        cores = cg.get("cores", [])
+        per_core = rt.get("per_core", {})
+        if cores:
+            add("", 0)
+            add("  Per-Core Clocks & Usage", 1)
+            for i in range(0, len(cores), 4):
+                chunk = []
+                for c in cores[i : i + 4]:
+                    u = per_core.get(c["core"], 0.0)
+                    chunk.append(f"{c['core']:<5} {c['mhz']:>4}MHz {u:>4.0f}%")
+                add("    " + "   ".join(chunk), 0)
+        add("", 0)
+        add("  Battery", 1)
+        for b in cg["batteries"]:
+            hl = f"   health={b['health_pct']}%" if b["health_pct"] is not None else ""
+            add(f"    {b['name']}: {b['capacity_pct']}% ({b['status']}){hl}", 2 if (b["health_pct"] or 100) >= 75 else 3)
+        add("", 0)
+        add("  GPUs", 1)
+        for g in cg["gpus"]:
+            add(f"    {g['slot']}  [{g['runtime_status']:<6}]  {_clean_gpu_name(g['name'])}", 0)
+        if cg.get("gpu_procs"):
+            add("  Active NVIDIA Processes", 1)
+            for gp in cg["gpu_procs"]:
+                add(f"    {gp}", 3)
+        add("", 0)
+        add("  Findings", 1)
+        add_findings(cg["findings"])
+
+    elif tab_key == "services":
+        sv = checks["services"]
+        add(f"  Journal: {sv['journal_usage']}", 0)
+        add(f"  Failed system: {len(sv['failed_system_units'])}   user: {len(sv['failed_user_units'])}   coredumps: {len(sv['coredumps'])}   [Enter:Logs  x:RestartUserUnit]", 0)
+        if sv["failed_system_units"]:
+            add("", 0)
+            add("  Failed System Units", 1)
+            for u in sv["failed_system_units"]:
+                add(f"    {u}", 3, {"kind": "unit", "unit": u, "user": False})
+        if sv["failed_user_units"]:
+            add("", 0)
+            add("  Failed User Units", 1)
+            for u in sv["failed_user_units"]:
+                add(f"    {u}", 3, {"kind": "unit", "unit": u, "user": True})
+        if sv["kernel_warnings"]:
+            add("", 0)
+            add("  Recent Kernel Warnings", 1)
+            for ln in sv["kernel_warnings"][-10:]:
+                add(f"    {ln}", 5)
+        add("", 0)
+        add("  Findings", 1)
+        add_findings(sv["findings"])
+
+    elif tab_key == "network":
+        nw = checks["network"]
+        add(f"  Posture: apparmor={nw['apparmor_enabled']}   nopasswd_sudo={nw['nopasswd_sudo']}   rx={rt.get('net_rx_kbs', 0.0):.1f} KB/s   tx={rt.get('net_tx_kbs', 0.0):.1f} KB/s", 0)
+        add("", 0)
+        add("  Interfaces", 1)
+        for nic in nw["interfaces"]:
+            add(f"    {nic['iface']:<16} rx={nic['rx_mib']:>8.1f} MiB   tx={nic['tx_mib']:>8.1f} MiB", 0)
+        add("", 0)
+        add(f"  Listening Sockets ({len(nw['listeners'])})", 1)
+        for sock in nw["listeners"][:30]:
+            add(f"    {sock['proto']:<5} {sock['local']:<26} {sock['process']}", 0)
+        add("", 0)
+        add("  Findings", 1)
+        add_findings(nw["findings"])
+
+    elif tab_key == "fixes":
+        actionable = [f for f in report["findings"] if f.get("fix") and f["severity"] in ("CRIT", "WARN")]
+        add("  Nothing runs automatically — copy commands you want to run", 1)
+        add("", 0)
+        if not actionable:
+            add("  Everything looks good. No fixes needed right now.", 2)
+        else:
+            for idx, item in enumerate(actionable, start=1):
+                cp = 4 if item["severity"] == "CRIT" else 3
+                meta = {"kind": "finding", "item": item}
+                add(f"  {idx}. [{item['severity']}] {item['title']}", cp, meta)
+                add(f"     {item['detail']}", 0, meta)
+                prefix = "$ " if _is_shell_cmd(item["fix"]) else "Tip: "
+                add(f"     {prefix}{item['fix']}", 1 if prefix == "$ " else 5, meta)
+                add("", 0)
+
+    elif tab_key == "bench":
+        hist = bench.load_history(5)
+        add("  Benchmarks   [b:QuickWrite256M  Run full suite via `ldiag bench` / `--full` / `--cliff`]", 1)
+        add("", 0)
+        if bench_result is not None:
+            if bench_result.get("ok"):
+                add(f"    Last TUI write test: {bench_result['write_mbs']} MB/s ({bench_result['size_mb']} MiB in {bench_result['elapsed_s']}s)", 2)
+            else:
+                add(f"    Last TUI write test failed: {bench_result.get('error', 'unknown')}", 4)
+            add("", 0)
+        if not hist:
+            add("    No saved benchmark history yet.", 5)
+            add("    Run `ldiag bench` in a terminal to record seq R/W, 4K IOPS, metadata,", 5)
+            add("    archive extract, SHA-256 CPU, jitter, RAM BW/latency, DNS, loopback, ping.", 5)
+        else:
+            latest = hist[-1]
+            add(f"  Latest Saved Run ({latest.get('timestamp', '')})   [{len(hist)} saved]", 1)
+            r = latest.get("results", {})
+            for key, val in r.items():
+                if not val.get("ok"):
+                    add(f"    {key:<16} FAILED: {val.get('error', 'error')}", 4)
+                elif key == "seq_rw":
+                    add(f"    {'seq_rw':<16} W {val['write_mbs']:>6.1f} MB/s   R {val['read_mbs']:>6.1f} MB/s", 2)
+                elif key == "random_4k":
+                    add(f"    {'random_4k':<16} W {val['write_iops']} IOPS (p95 {val['w_p95_ms']} ms)   R {val['read_iops']} IOPS", 0)
+                elif key == "metadata":
+                    add(f"    {'metadata':<16} create {val['create_ops_s']}/s   stat {val['stat_ops_s']}/s   del {val['delete_ops_s']}/s", 0)
+                elif key == "archive_extract":
+                    add(f"    {'archive_extract':<16} {val['elapsed_ms']} ms ({val['files_per_s']} files/s)", 0)
+                elif key == "qlc_cliff":
+                    add(f"    {'qlc_cliff':<16} min {val['min_mbs']} MB/s   max {val['max_mbs']} MB/s", 3 if val['min_mbs'] < val['max_mbs'] * 0.5 else 2)
+                elif key == "cpu_sha256":
+                    add(f"    {'cpu_sha256':<16} 1T {val['single_mbs']} MB/s   {val['threads']}T {val['multi_mbs']} MB/s", 0)
+                elif key == "thermal_ramp":
+                    add(f"    {'thermal_ramp':<16} {val['start_c']} C -> {val['peak_c']} C   fan {val['start_rpm']} -> {val['end_rpm']} RPM", 3 if val['peak_c'] >= 88 else 2)
+                elif key == "jitter":
+                    add(f"    {'jitter':<16} p50 {val['p50_ms']} ms   p95 {val['p95_ms']} ms   p99 {val['p99_ms']} ms", 0)
+                elif key == "ram_bw":
+                    add(f"    {'ram_bw':<16} {val['copy_gbs']} GiB/s", 0)
+                elif key == "ram_latency":
+                    add(f"    {'ram_latency':<16} {val['ns_per_hop']} ns/hop", 0)
+                elif key == "compress":
+                    add(f"    {'compress':<16} {val['ratio']}x   {val['speed_mbs']} MB/s ({val['algo']})", 0)
+                elif key == "dns":
+                    add(f"    {'dns':<16} avg {val['avg_ms']} ms   max {val['max_ms']} ms", 0)
+                elif key == "loopback":
+                    add(f"    {'loopback':<16} {val['mbs']} MB/s", 0)
+                elif key == "gateway_ping":
+                    add(f"    {'gateway_ping':<16} {val['gateway']}   avg {val['avg_ms']} ms ({val['loss']})", 0)
+                elif key == "gpu_wake":
+                    add(f"    {'gpu_wake':<16} nvidia-smi {val['nvidia_smi_ms']} ms   glmark2={val['glmark2']}   vkcube={val['vkcube']}", 0)
+
+    if search.strip():
+        q = search.strip().lower()
+        rows = [r for r in rows if q in r[0].lower()]
+        if not rows:
+            rows = [(f"  No rows matching '{search.strip()}'. (Esc to clear)", 5, None)]
+    return rows
+
+
+def _safe_addstr(stdscr: Any, y: int, x: int, text: str, attr: int = 0) -> None:
+    h, w = stdscr.getmaxyx()
+    if y < 0 or y >= h or x < 0 or x >= w:
+        return
+    max_len = w - x
+    if y == h - 1:
+        max_len -= 1
+    if max_len <= 0:
+        return
+    try:
+        stdscr.addstr(y, x, text[:max_len], attr)
+    except curses.error:
+        pass
+
+
+def _safe_border_right(stdscr: Any, y: int, ch: str, attr: int = 0) -> None:
+    h, w = stdscr.getmaxyx()
+    if 0 <= y < h - 1 and w >= 2:
+        try:
+            stdscr.addstr(y, w - 1, ch, attr)
+        except curses.error:
+            pass
+
+
+def _draw_modal(stdscr: Any, title: str, body: list[str], footer: str) -> None:
+    h, w = stdscr.getmaxyx()
+    mw = min(w - 6, max(44, max((len(ln) for ln in body + [title, footer]), default=40) + 6))
+    mh = min(h - 4, len(body) + 5)
+    y0 = max(1, (h - mh) // 2)
+    x0 = max(2, (w - mw) // 2)
+    border_attr = curses.color_pair(1) | curses.A_BOLD
+
+    _safe_addstr(stdscr, y0, x0, "╭" + "─" * (mw - 2) + "╮", border_attr)
+    _safe_addstr(stdscr, y0 + 1, x0, "│" + f" {title}".ljust(mw - 2)[: mw - 2] + "│", border_attr)
+    _safe_addstr(stdscr, y0 + 2, x0, "├" + "─" * (mw - 2) + "┤", border_attr)
+    max_body = mh - 4
+    for i in range(max_body):
+        txt = body[i] if i < len(body) else ""
+        _safe_addstr(stdscr, y0 + 3 + i, x0, "│" + f" {txt}".ljust(mw - 2)[: mw - 2] + "│", 0)
+    _safe_addstr(stdscr, y0 + mh - 2, x0, "├" + "─" * (mw - 2) + "┤", border_attr)
+    _safe_addstr(stdscr, y0 + mh - 1, x0, "╰" + f" {footer} ".center(mw - 2, "─")[: mw - 2] + "╯", border_attr)
+
+
+def _draw_screen(stdscr: Any, state: dict[str, Any]) -> tuple[list[tuple[int, int, int]], list[tuple[str, int, dict[str, Any] | None]]]:
+    stdscr.erase()
+    h, w = stdscr.getmaxyx()
+    if h < 12 or w < 56:
+        _safe_addstr(stdscr, 1, 2, "Terminal too small for ldiag (need >= 56x12). Press q to quit.", curses.A_BOLD)
+        stdscr.refresh()
+        return ([], [])
+
+    border_attr = curses.color_pair(1)
+    report = state["report"]
+    summary = report["summary"]
+    score = health_score(summary)
+    score_cp = 2 if score >= 85 else 3 if score >= 65 else 4
+
+    _safe_addstr(stdscr, 0, 0, "╭" + "─" * (w - 2) + "╮", border_attr)
+    title = f" ldiag {__version__}  |  {report['host']}  |  {report['kernel']}"
+    status = " PAUSED " if state["paused"] else f" live {state['interval']:.1f}s "
+    score_txt = f"Health {score}/100  C:{summary['CRIT']} W:{summary['WARN']} I:{summary['INFO']} OK:{summary['OK']}"
+    _safe_addstr(stdscr, 1, 0, "│", border_attr)
+    _safe_addstr(stdscr, 1, 1, title, curses.A_BOLD)
+    right_x = max(len(title) + 3, w - len(score_txt) - len(status) - 2)
+    _safe_addstr(stdscr, 1, right_x, score_txt, curses.color_pair(score_cp) | curses.A_BOLD)
+    _safe_addstr(stdscr, 1, w - len(status) - 1, status, curses.color_pair(3 if state["paused"] else 5))
+    _safe_border_right(stdscr, 1, "│", border_attr)
+
+    # Tab bar + clickable hitboxes
+    tab_boxes: list[tuple[int, int, int]] = []
+    _safe_addstr(stdscr, 2, 0, "├" + "─" * (w - 2) + "┤", border_attr)
+    _safe_addstr(stdscr, 3, 0, "│", border_attr)
+    tx = 2
+    for idx, (label, _) in enumerate(TABS):
+        chunk = f" {idx + 1}:{label} "
+        if tx + len(chunk) >= w - 1:
+            break
+        tab_boxes.append((tx, tx + len(chunk) - 1, idx))
+        if idx == state["tab"]:
+            _safe_addstr(stdscr, 3, tx, chunk, curses.color_pair(1) | curses.A_REVERSE | curses.A_BOLD)
+        else:
+            _safe_addstr(stdscr, 3, tx, chunk, curses.color_pair(5))
+        tx += len(chunk) + 1
+    _safe_border_right(stdscr, 3, "│", border_attr)
+    _safe_addstr(stdscr, 4, 0, "├" + "─" * (w - 2) + "┤", border_attr)
+
+    tab_key = TABS[state["tab"]][1]
+    rows = _build_lines(
+        report,
+        tab_key,
+        state["warn_only"],
+        list(state["hist_ram"]),
+        list(state["hist_temp"]),
+        list(state["hist_io"]),
+        rates=state["rates"],
+        app_sort=state["app_sort"],
+        fs_sort=state["fs_sort"],
+        disk_hogs=state["disk_hogs"],
+        bench_result=state["bench_result"],
+        search=state["search"],
+    )
+    body_h = h - 7
+    if rows:
+        state["cursor"] = max(0, min(state["cursor"], len(rows) - 1))
+        if state["cursor"] < state["scroll"]:
+            state["scroll"] = state["cursor"]
+        elif state["cursor"] >= state["scroll"] + body_h:
+            state["scroll"] = state["cursor"] - body_h + 1
+    max_scroll = max(0, len(rows) - body_h)
+    state["scroll"] = max(0, min(state["scroll"], max_scroll))
+    visible = rows[state["scroll"] : state["scroll"] + body_h]
+
+    inner_w = max(1, w - 3)
+    for r_idx in range(body_h):
+        y = 5 + r_idx
+        _safe_addstr(stdscr, y, 0, "│", border_attr)
+        if r_idx < len(visible):
+            txt, cp, _ = visible[r_idx]
+            abs_idx = state["scroll"] + r_idx
+            attr = curses.color_pair(cp) if cp else 0
+            if abs_idx == state["cursor"] and state["cursor_visible"]:
+                attr = attr | curses.A_REVERSE
+            _safe_addstr(stdscr, y, 1, txt[:inner_w].ljust(inner_w) if (abs_idx == state["cursor"] and state["cursor_visible"]) else txt[:inner_w], attr)
+        _safe_border_right(stdscr, y, "│", border_attr)
+
+    _safe_addstr(stdscr, h - 2, 0, "╰" + "─" * (w - 2) + "╯", border_attr)
+    flash = state["flash"] if time.monotonic() < state["flash_until"] else ""
+    if state["search_mode"]:
+        _safe_addstr(stdscr, h - 1, 0, f" /{state['search']}_   (Enter:Apply  Esc:Clear)", curses.color_pair(3) | curses.A_BOLD)
+    elif flash:
+        _safe_addstr(stdscr, h - 1, 0, f" {flash}", curses.color_pair(2) | curses.A_BOLD)
+    else:
+        filt = "ON" if state["warn_only"] else "off"
+        s_tag = f"  Search:'{state['search']}'" if state["search"] else ""
+        footer = f" 1-8/Click:Tabs  /:Find  Enter:Details  f:Warn({filt})  s:JSON  m:MD  r:Refresh  q:Quit{s_tag}"
+        _safe_addstr(stdscr, h - 1, 0, footer, curses.color_pair(5))
+        if len(rows) > body_h:
+            pos = f"{state['scroll'] + 1}-{state['scroll'] + len(visible)}/{len(rows)}"
+            _safe_addstr(stdscr, h - 1, w - len(pos) - 2, pos, curses.color_pair(1))
+
+    if state["modal"]:
+        m = state["modal"]
+        _draw_modal(stdscr, m["title"], m["body"], m["footer"])
+
+    stdscr.refresh()
+    return (tab_boxes, rows)
+
+
+def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
+    curses.curs_set(0)
+    curses.start_color()
+    curses.use_default_colors()
+    curses.init_pair(1, curses.COLOR_CYAN, -1)
+    curses.init_pair(2, curses.COLOR_GREEN, -1)
+    curses.init_pair(3, curses.COLOR_YELLOW, -1)
+    curses.init_pair(4, curses.COLOR_RED, -1)
+    curses.init_pair(5, curses.COLOR_WHITE, -1)
+    try:
+        curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
+    except curses.error:
+        pass
+
+    stdscr.keypad(True)
+    stdscr.timeout(150)
+
+    tracker = RateTracker()
+    state: dict[str, Any] = {
+        "tab": 0,
+        "scroll": 0,
+        "cursor": 0,
+        "cursor_visible": False,
+        "warn_only": False,
+        "paused": False,
+        "interval": max(0.5, interval),
+        "hist_ram": deque(maxlen=40),
+        "hist_temp": deque(maxlen=40),
+        "hist_io": deque(maxlen=40),
+        "rates": {},
+        "app_sort": "rss",
+        "fs_sort": "use_pct",
+        "disk_hogs": None,
+        "bench_result": None,
+        "search": "",
+        "search_mode": False,
+        "modal": None,
+        "flash": "",
+        "flash_until": 0.0,
+        "report": None,
+    }
+
+    def set_flash(msg: str, secs: float = 2.5) -> None:
+        state["flash"] = msg
+        state["flash_until"] = time.monotonic() + secs
+
+    def refresh() -> None:
+        rep = engine.run_all(privileged=privileged)
+        state["report"] = rep
+        state["rates"] = tracker.sample()
+        state["hist_ram"].append(rep["checks"]["memory"]["used_pct"])
+        max_t = max((t["temp_c"] for t in rep["checks"]["thermals"]["temps"]), default=0.0)
+        state["hist_temp"].append(max_t)
+        io_p = rep["checks"]["memory"]["psi_io"].get("full", {}).get("avg300", 0.0)
+        state["hist_io"].append(io_p)
+
+    refresh()
+    last_refresh = time.monotonic()
+    tab_boxes, rows = _draw_screen(stdscr, state)
+
+    while True:
+        ch = stdscr.getch()
+        now = time.monotonic()
+
+        # Active modal intercepts keys
+        if state["modal"] is not None:
+            m = state["modal"]
+            if ch != -1:
+                if m.get("kind") == "confirm":
+                    if ch in (ord("y"), ord("Y")):
+                        cb = m["on_confirm"]
+                        state["modal"] = None
+                        cb()
+                    elif ch in (ord("n"), ord("N"), 27, ord("q")):
+                        state["modal"] = None
+                elif m.get("kind") == "cleanup":
+                    if ch == ord("1"):
+                        state["modal"] = None
+                        set_flash(actions.empty_trash(), 3.0)
+                    elif ch == ord("2"):
+                        state["modal"] = None
+                        set_flash(actions.clear_thumbnails(), 3.0)
+                    elif ch in (27, ord("q"), ord("Q")):
+                        state["modal"] = None
+                else:
+                    if ch in (27, ord("q"), ord("Q"), ord("\n"), 10, 13):
+                        state["modal"] = None
+            tab_boxes, rows = _draw_screen(stdscr, state)
+            continue
+
+        # Live search input mode
+        if state["search_mode"]:
+            if ch == 27:  # Esc clears
+                state["search"] = ""
+                state["search_mode"] = False
+                state["scroll"] = 0
+                state["cursor"] = 0
+            elif ch in (10, 13):  # Enter keeps filter
+                state["search_mode"] = False
+            elif ch in (curses.KEY_BACKSPACE, 127, 8):
+                state["search"] = state["search"][:-1]
+                state["scroll"] = 0
+            elif 32 <= ch <= 126:
+                state["search"] += chr(ch)
+                state["scroll"] = 0
+                state["cursor"] = 0
+            tab_boxes, rows = _draw_screen(stdscr, state)
+            continue
+
+        if ch == curses.KEY_MOUSE:
+            try:
+                _, mx, my, _, bstate = curses.getmouse()
+                if bstate & curses.BUTTON4_PRESSED:
+                    state["scroll"] = max(0, state["scroll"] - 3)
+                elif bstate & curses.BUTTON5_PRESSED:
+                    state["scroll"] += 3
+                elif bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED):
+                    if my == 3:
+                        for x0, x1, t_idx in tab_boxes:
+                            if x0 <= mx <= x1:
+                                state["tab"] = t_idx
+                                state["scroll"] = 0
+                                state["cursor"] = 0
+                                state["cursor_visible"] = False
+                                break
+                    elif my >= 5:
+                        clicked = state["scroll"] + (my - 5)
+                        if 0 <= clicked < len(rows):
+                            state["cursor"] = clicked
+                            state["cursor_visible"] = True
+            except curses.error:
+                pass
+        elif ch in (ord("q"), ord("Q")):
+            return 0
+        elif ch == 27:
+            if state["search"]:
+                state["search"] = ""
+                state["scroll"] = 0
+            else:
+                return 0
+        elif ch == ord("/"):
+            state["search_mode"] = True
+        elif ch in (ord("\t"), curses.KEY_RIGHT, ord("l")):
+            state["tab"] = (state["tab"] + 1) % len(TABS)
+            state["scroll"] = 0
+            state["cursor"] = 0
+            state["cursor_visible"] = False
+        elif ch in (curses.KEY_BTAB, curses.KEY_LEFT, ord("h")):
+            state["tab"] = (state["tab"] - 1) % len(TABS)
+            state["scroll"] = 0
+            state["cursor"] = 0
+            state["cursor_visible"] = False
+        elif ord("1") <= ch <= ord(str(len(TABS))):
+            state["tab"] = ch - ord("1")
+            state["scroll"] = 0
+            state["cursor"] = 0
+            state["cursor_visible"] = False
+        elif ch in (curses.KEY_DOWN, ord("j")):
+            state["cursor_visible"] = True
+            state["cursor"] = min(max(0, len(rows) - 1), state["cursor"] + 1)
+        elif ch in (curses.KEY_UP, ord("k")):
+            state["cursor_visible"] = True
+            state["cursor"] = max(0, state["cursor"] - 1)
+        elif ch == curses.KEY_NPAGE:
+            state["cursor_visible"] = True
+            state["cursor"] = min(max(0, len(rows) - 1), state["cursor"] + 10)
+        elif ch == curses.KEY_PPAGE:
+            state["cursor_visible"] = True
+            state["cursor"] = max(0, state["cursor"] - 10)
+        elif ch in (10, 13):  # Enter -> detail drawer
+            if 0 <= state["cursor"] < len(rows) and rows[state["cursor"]][2]:
+                meta = rows[state["cursor"]][2]
+                assert meta is not None
+                if meta["kind"] == "app":
+                    app = meta["item"]
+                    body = [f"App: {app['app']}  |  RAM: {app['rss_mib']} MiB  |  CPU: {app.get('cpu_pct', 0.0)}%  |  Procs: {app['procs']}"]
+                    body.extend(actions.process_details(app["pid"]))
+                    state["modal"] = {"kind": "info", "title": f"Process Details: {app['app']}", "body": body, "footer": "Enter/Esc/q:Close"}
+                elif meta["kind"] == "unit":
+                    logs = actions.unit_logs(meta["unit"], user=meta["user"], lines=12)
+                    state["modal"] = {"kind": "info", "title": f"Unit Logs: {meta['unit']}", "body": logs, "footer": "Enter/Esc/q:Close"}
+                elif meta["kind"] == "finding":
+                    it = meta["item"]
+                    body = [f"Severity: {it['severity']}  |  Category: {it['category']}", "", it.get("detail", "")]
+                    if it.get("fix"):
+                        body += ["", f"Fix: {it['fix']}"]
+                    state["modal"] = {"kind": "info", "title": it["title"][:60], "body": body, "footer": "Enter/Esc/q:Close"}
+                elif meta["kind"] == "fs":
+                    fs = meta["item"]
+                    body = [
+                        f"Device: {fs['device']}",
+                        f"Mount:  {fs['mount']} ({fs['fstype']})",
+                        f"Used:   {fs['use_pct']}%  |  Avail: {fs['avail_kb'] / (1024*1024):.1f} GiB",
+                    ]
+                    state["modal"] = {"kind": "info", "title": f"Filesystem: {fs['mount']}", "body": body, "footer": "Enter/Esc/q:Close"}
+                elif meta["kind"] == "dir":
+                    d = meta["item"]
+                    state["modal"] = {"kind": "info", "title": "Disk Hog Folder", "body": [f"Path: {d['path']}", f"Size: {d['size']}"], "footer": "Enter/Esc/q:Close"}
+        elif ch in (ord("x"), ord("X")):  # Kill app / restart failed user unit
+            if 0 <= state["cursor"] < len(rows) and rows[state["cursor"]][2]:
+                meta = rows[state["cursor"]][2]
+                assert meta is not None
+                if meta["kind"] == "app":
+                    app = meta["item"]
+                    def _do_kill(pid: int = app["pid"], name: str = app["app"]) -> None:
+                        _, msg = actions.kill_pid(pid)
+                        set_flash(f"{name}: {msg}", 3.0)
+                        refresh()
+                    state["modal"] = {
+                        "kind": "confirm",
+                        "title": "Confirm Stop Process",
+                        "body": [f"Send SIGTERM to lead PID {app['pid']} of '{app['app']}'?", f"Current RAM: {app['rss_mib']} MiB   CPU: {app.get('cpu_pct', 0.0)}%"],
+                        "footer": "y:Confirm  n/Esc:Cancel",
+                        "on_confirm": _do_kill,
+                    }
+                elif meta["kind"] == "unit" and meta["user"]:
+                    unit = meta["unit"]
+                    def _do_restart(u: str = unit) -> None:
+                        _, msg = actions.restart_user_unit(u)
+                        set_flash(msg, 3.0)
+                        refresh()
+                    state["modal"] = {
+                        "kind": "confirm",
+                        "title": "Confirm Restart User Service",
+                        "body": [f"Restart user systemd unit '{unit}'?"],
+                        "footer": "y:Confirm  n/Esc:Cancel",
+                        "on_confirm": _do_restart,
+                    }
+        elif ch in (ord("o"), ord("O")):
+            tab_key = TABS[state["tab"]][1]
+            if tab_key == "memory":
+                idx = (_APP_SORTS.index(state["app_sort"]) + 1) % len(_APP_SORTS)
+                state["app_sort"] = _APP_SORTS[idx]
+                set_flash(f"Apps sorted by {state['app_sort']}")
+            elif tab_key == "storage":
+                idx = (_FS_SORTS.index(state["fs_sort"]) + 1) % len(_FS_SORTS)
+                state["fs_sort"] = _FS_SORTS[idx]
+                set_flash(f"Filesystems sorted by {state['fs_sort']}")
+        elif ch in (ord("d"), ord("D")):
+            set_flash("Scanning biggest folders in ~ and ~/.cache...", 5.0)
+            _draw_screen(stdscr, state)
+            state["disk_hogs"] = actions.scan_disk_hogs(10)
+            set_flash(f"Found {len(state['disk_hogs'])} largest folders.")
+        elif ch in (ord("b"), ord("B")):
+            def _do_bench() -> None:
+                set_flash("Running 256 MiB temp write benchmark...", 10.0)
+                _draw_screen(stdscr, state)
+                res = actions.bench_ssd_write(256)
+                state["bench_result"] = res
+                if res.get("ok"):
+                    set_flash(f"SSD write bench: {res['write_mbs']} MB/s ({res['elapsed_s']}s)", 4.0)
+                else:
+                    set_flash(f"Bench failed: {res.get('error')}", 4.0)
+            state["modal"] = {
+                "kind": "confirm",
+                "title": "Safe 256 MiB SSD Write Benchmark",
+                "body": [
+                    "Writes 256 MiB of random bytes to a temp file in ~, calls fsync,",
+                    "measures real MB/s, and deletes the file immediately.",
+                ],
+                "footer": "y:Run  n/Esc:Cancel",
+                "on_confirm": _do_bench,
+            }
+        elif ch in (ord("c"), ord("C")):
+            state["modal"] = {
+                "kind": "cleanup",
+                "title": "Quick Cleanup",
+                "body": [
+                    "1) Empty Trash (~/.local/share/Trash)",
+                    "2) Clear thumbnails cache (~/.cache/thumbnails)",
+                    "",
+                    "Note: journal logs require sudo (`sudo journalctl --vacuum-size=200M`).",
+                ],
+                "footer": "1/2:Run  Esc/q:Close",
+            }
+        elif ch in (ord("p"), ord("P")):
+            _, msg = actions.cycle_power_profile()
+            set_flash(msg, 3.0)
+            refresh()
+        elif ch in (ord("r"), ord("R")):
+            refresh()
+            last_refresh = now
+            set_flash("Refreshed.", 1.5)
+        elif ch in (ord("f"), ord("F")):
+            state["warn_only"] = not state["warn_only"]
+            state["scroll"] = 0
+            state["cursor"] = 0
+        elif ch == ord(" "):
+            state["paused"] = not state["paused"]
+        elif ch in (ord("s"), ord("S")):
+            fname = f"ldiag-report-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+            try:
+                with open(fname, "w", encoding="utf-8") as fh:
+                    json.dump(state["report"], fh, indent=2)
+                set_flash(f"Saved {fname}", 3.0)
+            except OSError as exc:
+                set_flash(f"Save failed: {exc}", 3.0)
+        elif ch in (ord("m"), ord("M")):
+            fname = f"ldiag-report-{datetime.now().strftime('%Y%m%d-%H%M%S')}.md"
+            try:
+                with open(fname, "w", encoding="utf-8") as fh:
+                    fh.write(actions.render_markdown(state["report"]))
+                set_flash(f"Saved {fname}", 3.0)
+            except OSError as exc:
+                set_flash(f"Save failed: {exc}", 3.0)
+
+        if not state["paused"] and (now - last_refresh) >= state["interval"]:
+            refresh()
+            last_refresh = now
+
+        tab_boxes, rows = _draw_screen(stdscr, state)
+
+
+def run(interval: float = 2.0, privileged: bool = False) -> int:
+    """Launch full-screen curses UI; restores terminal cleanly on exit."""
+    return curses.wrapper(_curses_main, interval, privileged)
