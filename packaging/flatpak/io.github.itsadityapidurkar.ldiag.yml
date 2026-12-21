@@ -1,0 +1,24 @@
+id: io.github.itsadityapidurkar.ldiag
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: ldiag
+finish-args:
+  - --share=network
+  - --filesystem=home:ro
+  - --socket=session-bus
+  # Note: Flathub reviews host-access permissions carefully. ldiag reads /proc and
+  # /sys for hardware diagnostics; include flatpak-spawn guidance if targeting strict sandboxes.
+modules:
+  - name: ldiag
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/share/ldiag /app/bin
+      - cp -r ldiag ldiag-bin /app/share/ldiag/
+      - chmod 0755 /app/share/ldiag/ldiag-bin
+      - ln -s /app/share/ldiag/ldiag-bin /app/bin/ldiag
+      - install -Dm644 assets/02-avatar/ldiag-avatar-512.png /app/share/icons/hicolor/512x512/apps/io.github.itsadityapidurkar.ldiag.png
+    sources:
+      - type: archive
+        url: https://github.com/itsadityapidurkar/ldiag/archive/refs/tags/v0.1.0.tar.gz
+        sha256: REPLACE_WITH_RELEASE_TARBALL_SHA256

@@ -1,0 +1,20 @@
+{
+  "name": "ldiag",
+  "version": "0.1.0",
+  "description": "Checks what's slowing down, heating up, or filling up your Linux machine. Thin Node wrapper around Python 3 ldiag.",
+  "license": "MIT",
+  "os": ["linux"],
+  "bin": {
+    "ldiag": "bin/ldiag.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/itsadityapidurkar/ldiag.git"
+  },
+  "homepage": "https://github.com/itsadityapidurkar/ldiag",
+  "bugs": {
+    "url": "https://github.com/itsadityapidurkar/ldiag/issues"
+  },
+  "keywords": ["linux", "diagnostics", "hardware", "benchmark", "tui", "cli", "nvme", "luks", "thermals"],
+  "files": ["bin/ldiag.js", "ldiag/"]
+}

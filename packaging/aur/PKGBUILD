@@ -1,0 +1,29 @@
+# Maintainer: Aditya Pidurkar
+pkgname=ldiag
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Checks what's slowing down, heating up, or filling up your Linux machine"
+arch=('any')
+url="https://github.com/itsadityapidurkar/ldiag"
+license=('MIT')
+depends=('python')
+makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+optdepends=(
+  'smartmontools: SMART drive health checks (--priv)'
+  'lvm2: dmsetup LUKS table checks (--priv)'
+  'power-profiles-daemon: power profile switching'
+  'libnotify: desktop alerts for ldiag alert'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP') # Replace with sha256sum of the v0.1.0 tarball before submitting to AUR
+
+build() {
+  cd "$pkgname-$pkgver"
+  python -m build --wheel --no-isolation
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
