@@ -15,7 +15,7 @@ optdepends=(
   'libnotify: desktop alerts for ldiag alert'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP') # Replace with sha256sum of the v0.1.0 tarball before submitting to AUR
+sha256sums=('16b6a0c2915b814cb1e0edd19e51e8115d379a331c34e6b5e0bc9f84277fa663') # Replace with sha256sum of the v0.1.0 tarball before submitting to AUR
 
 build() {
   cd "$pkgname-$pkgver"
