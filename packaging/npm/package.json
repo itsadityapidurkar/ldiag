@@ -1,5 +1,5 @@
 {
-  "name": "ldiag",
+  "name": "ldiag-cli",
   "version": "0.1.0",
   "description": "Checks what's slowing down, heating up, or filling up your Linux machine. Thin Node wrapper around Python 3 ldiag.",
   "license": "MIT",
@@ -9,7 +9,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/itsadityapidurkar/ldiag.git"
+    "url": "git+https://github.com/itsadityapidurkar/ldiag.git"
   },
   "homepage": "https://github.com/itsadityapidurkar/ldiag",
   "bugs": {
