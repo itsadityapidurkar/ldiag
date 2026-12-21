@@ -78,6 +78,7 @@ def _build_lines(
     fs_sort: str = "use_pct",
     disk_hogs: list[dict[str, Any]] | None = None,
     bench_result: dict[str, Any] | None = None,
+    bench_show_history: bool = False,
     search: str = "",
 ) -> list[tuple[str, int, dict[str, Any] | None]]:
     """Return list of (text, color_pair_id, optional_metadata) rows for the active tab."""
@@ -333,22 +334,36 @@ def _build_lines(
                 add("", 0)
 
     elif tab_key == "bench":
-        hist = bench.load_history(5)
-        add("  Benchmarks   [b:QuickWrite256M  Run full suite via `ldiag bench` / `--full` / `--cliff`]", 1)
+        hist = bench.load_history(10)
+        add("  Benchmarks   [b:QuickSuite  t:Full+ThermalRamp  w:2G-QLC-Cliff  v:History  a:Actions]", 1)
         add("", 0)
         if bench_result is not None:
             if bench_result.get("ok"):
-                add(f"    Last TUI write test: {bench_result['write_mbs']} MB/s ({bench_result['size_mb']} MiB in {bench_result['elapsed_s']}s)", 2)
+                add(f"    Last quick write test: {bench_result['write_mbs']} MB/s ({bench_result['size_mb']} MiB in {bench_result['elapsed_s']}s)", 2)
             else:
-                add(f"    Last TUI write test failed: {bench_result.get('error', 'unknown')}", 4)
+                add(f"    Last quick write test failed: {bench_result.get('error', 'unknown')}", 4)
             add("", 0)
         if not hist:
-            add("    No saved benchmark history yet.", 5)
-            add("    Run `ldiag bench` in a terminal to record seq R/W, 4K IOPS, metadata,", 5)
-            add("    archive extract, SHA-256 CPU, jitter, RAM BW/latency, DNS, loopback, ping.", 5)
+            add("    No saved benchmark runs yet.", 5)
+            add("    Press 'b' right here to run the quick suite (seq R/W, 4K IOPS, metadata,", 5)
+            add("    archive extract, SHA-256 CPU, jitter, RAM BW/latency, DNS, loopback, ping).", 5)
+        elif bench_show_history:
+            add(f"  Saved Benchmark History ({len(hist)} runs, newest first)   [v:ShowLatest]", 1)
+            for item in reversed(hist):
+                r = item.get("results", {})
+                sq = r.get("seq_rw", {})
+                cp = r.get("cpu_sha256", {})
+                rm = r.get("ram_bw", {})
+                tag = "quick" if item.get("quick") else "full "
+                add(
+                    f"    {item.get('timestamp', '')[:19]}  [{tag}]  "
+                    f"W={sq.get('write_mbs', '-')} R={sq.get('read_mbs', '-')} MB/s  "
+                    f"CPU={cp.get('multi_mbs', '-')} MB/s  RAM={rm.get('copy_gbs', '-')} GiB/s",
+                    0,
+                )
         else:
             latest = hist[-1]
-            add(f"  Latest Saved Run ({latest.get('timestamp', '')})   [{len(hist)} saved]", 1)
+            add(f"  Latest Saved Run ({latest.get('timestamp', '')[:19]})   [{len(hist)} saved, v:History]", 1)
             r = latest.get("results", {})
             for key, val in r.items():
                 if not val.get("ok"):
@@ -491,6 +506,7 @@ def _draw_screen(stdscr: Any, state: dict[str, Any]) -> tuple[list[tuple[int, in
         fs_sort=state["fs_sort"],
         disk_hogs=state["disk_hogs"],
         bench_result=state["bench_result"],
+        bench_show_history=state["bench_show_history"],
         search=state["search"],
     )
     body_h = h - 7
@@ -526,7 +542,7 @@ def _draw_screen(stdscr: Any, state: dict[str, Any]) -> tuple[list[tuple[int, in
     else:
         filt = "ON" if state["warn_only"] else "off"
         s_tag = f"  Search:'{state['search']}'" if state["search"] else ""
-        footer = f" 1-8/Click:Tabs  /:Find  Enter:Details  f:Warn({filt})  s:JSON  m:MD  r:Refresh  q:Quit{s_tag}"
+        footer = f" 1-9/Click:Tabs  a:Actions  /:Find  Enter:Details  f:Warn({filt})  q:Quit{s_tag}"
         _safe_addstr(stdscr, h - 1, 0, footer, curses.color_pair(5))
         if len(rows) > body_h:
             pos = f"{state['scroll'] + 1}-{state['scroll'] + len(visible)}/{len(rows)}"
@@ -574,6 +590,8 @@ def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
         "fs_sort": "use_pct",
         "disk_hogs": None,
         "bench_result": None,
+        "bench_show_history": False,
+        "privileged": privileged,
         "search": "",
         "search_mode": False,
         "modal": None,
@@ -587,7 +605,7 @@ def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
         state["flash_until"] = time.monotonic() + secs
 
     def refresh() -> None:
-        rep = engine.run_all(privileged=privileged)
+        rep = engine.run_all(privileged=state["privileged"])
         state["report"] = rep
         state["rates"] = tracker.sample()
         state["hist_ram"].append(rep["checks"]["memory"]["used_pct"])
@@ -595,6 +613,108 @@ def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
         state["hist_temp"].append(max_t)
         io_p = rep["checks"]["memory"]["psi_io"].get("full", {}).get("avg300", 0.0)
         state["hist_io"].append(io_p)
+
+    def run_quick_suite() -> None:
+        set_flash("Running quick benchmark suite (seq R/W, 4K, CPU, RAM, net)...", 20.0)
+        _draw_screen(stdscr, state)
+        bench.run_suite(quick=True, include_cliff=False)
+        state["tab"] = len(TABS) - 1
+        state["bench_show_history"] = False
+        set_flash("Quick benchmark suite complete and saved.", 4.0)
+
+    def run_full_suite() -> None:
+        set_flash("Running full benchmark suite + 10s thermal ramp...", 40.0)
+        _draw_screen(stdscr, state)
+        bench.run_suite(quick=False, include_cliff=False)
+        state["tab"] = len(TABS) - 1
+        state["bench_show_history"] = False
+        set_flash("Full benchmark suite complete and saved.", 4.0)
+
+    def run_cliff_suite() -> None:
+        set_flash("Running 2 GiB QLC write-cliff burst test...", 40.0)
+        _draw_screen(stdscr, state)
+        bench.run_suite(quick=True, include_cliff=True)
+        state["tab"] = len(TABS) - 1
+        state["bench_show_history"] = False
+        set_flash("QLC write-cliff test complete and saved.", 4.0)
+
+    def open_actions_menu() -> None:
+        priv_lbl = "ON" if state["privileged"] else "off"
+        state["modal"] = {
+            "kind": "menu",
+            "title": "Actions Menu",
+            "body": [
+                "1) Run quick benchmark suite (saves to history)",
+                "2) Run full benchmark suite (+ 10s thermal ramp)",
+                "3) Run 2 GiB QLC write-cliff burst test",
+                "4) Scan biggest folders (~ and ~/.cache)",
+                "5) Quick cleanup (Empty Trash / Clear thumbnails)",
+                "6) Cycle power profile (power-saver/balanced/perf)",
+                f"7) Toggle privileged checks dmsetup/smartctl ({priv_lbl})",
+                "8) Save JSON snapshot",
+                "9) Save Markdown report",
+            ],
+            "footer": "1-9:Run  Esc/q:Close",
+            "handlers": {
+                ord("1"): run_quick_suite,
+                ord("2"): run_full_suite,
+                ord("3"): run_cliff_suite,
+                ord("4"): lambda: (
+                    set_flash("Scanning biggest folders in ~ and ~/.cache...", 5.0),
+                    _draw_screen(stdscr, state),
+                    state.__setitem__("disk_hogs", actions.scan_disk_hogs(10)),
+                    state.__setitem__("tab", 2),
+                    set_flash(f"Found {len(state['disk_hogs'])} largest folders."),
+                ),
+                ord("5"): lambda: state.__setitem__(
+                    "modal",
+                    {
+                        "kind": "cleanup",
+                        "title": "Quick Cleanup",
+                        "body": [
+                            "1) Empty Trash (~/.local/share/Trash)",
+                            "2) Clear thumbnails cache (~/.cache/thumbnails)",
+                            "",
+                            "Note: journal logs require sudo (`sudo journalctl --vacuum-size=200M`).",
+                        ],
+                        "footer": "1/2:Run  Esc/q:Close",
+                    },
+                ),
+                ord("6"): lambda: (
+                    set_flash(actions.cycle_power_profile()[1], 3.0),
+                    refresh(),
+                ),
+                ord("7"): lambda: (
+                    state.__setitem__("privileged", not state["privileged"]),
+                    set_flash(f"Privileged checks {'ON' if state['privileged'] else 'off'}", 2.5),
+                    refresh(),
+                ),
+                ord("8"): lambda: (
+                    _save_json(),
+                ),
+                ord("9"): lambda: (
+                    _save_md(),
+                ),
+            },
+        }
+
+    def _save_json() -> None:
+        fname = f"ldiag-report-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+        try:
+            with open(fname, "w", encoding="utf-8") as fh:
+                json.dump(state["report"], fh, indent=2)
+            set_flash(f"Saved {fname}", 3.0)
+        except OSError as exc:
+            set_flash(f"Save failed: {exc}", 3.0)
+
+    def _save_md() -> None:
+        fname = f"ldiag-report-{datetime.now().strftime('%Y%m%d-%H%M%S')}.md"
+        try:
+            with open(fname, "w", encoding="utf-8") as fh:
+                fh.write(actions.render_markdown(state["report"]))
+            set_flash(f"Saved {fname}", 3.0)
+        except OSError as exc:
+            set_flash(f"Save failed: {exc}", 3.0)
 
     refresh()
     last_refresh = time.monotonic()
@@ -614,6 +734,14 @@ def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
                         state["modal"] = None
                         cb()
                     elif ch in (ord("n"), ord("N"), 27, ord("q")):
+                        state["modal"] = None
+                elif m.get("kind") == "menu":
+                    handlers = m.get("handlers", {})
+                    if ch in handlers:
+                        fn = handlers[ch]
+                        state["modal"] = None
+                        fn()
+                    elif ch in (27, ord("q"), ord("Q")):
                         state["modal"] = None
                 elif m.get("kind") == "cleanup":
                     if ch == ord("1"):
@@ -783,26 +911,66 @@ def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
             _draw_screen(stdscr, state)
             state["disk_hogs"] = actions.scan_disk_hogs(10)
             set_flash(f"Found {len(state['disk_hogs'])} largest folders.")
-        elif ch in (ord("b"), ord("B")):
-            def _do_bench() -> None:
-                set_flash("Running 256 MiB temp write benchmark...", 10.0)
-                _draw_screen(stdscr, state)
-                res = actions.bench_ssd_write(256)
-                state["bench_result"] = res
-                if res.get("ok"):
-                    set_flash(f"SSD write bench: {res['write_mbs']} MB/s ({res['elapsed_s']}s)", 4.0)
-                else:
-                    set_flash(f"Bench failed: {res.get('error')}", 4.0)
+        elif ch in (ord("a"), ord("A")):
+            open_actions_menu()
+        elif ch in (ord("v"), ord("V")):
+            state["bench_show_history"] = not state["bench_show_history"]
+            state["scroll"] = 0
+            set_flash("Showing benchmark history" if state["bench_show_history"] else "Showing latest benchmark run", 2.0)
+        elif ch in (ord("t"), ord("T")):
             state["modal"] = {
                 "kind": "confirm",
-                "title": "Safe 256 MiB SSD Write Benchmark",
+                "title": "Run Full Benchmark Suite (+10s Thermal Ramp)",
                 "body": [
-                    "Writes 256 MiB of random bytes to a temp file in ~, calls fsync,",
-                    "measures real MB/s, and deletes the file immediately.",
+                    "Runs storage, 4K IOPS, metadata, archive extract, CPU SHA-256,",
+                    "10s thermal ramp, jitter, RAM, compression, DNS, loopback, ping, GPU.",
                 ],
                 "footer": "y:Run  n/Esc:Cancel",
-                "on_confirm": _do_bench,
+                "on_confirm": run_full_suite,
             }
+        elif ch in (ord("w"), ord("W")):
+            state["modal"] = {
+                "kind": "confirm",
+                "title": "Run 2 GiB QLC Write-Cliff Test",
+                "body": [
+                    "Writes 2 GiB in 256 MiB chunks with fsync to check SLC cache drop,",
+                    "then deletes the temporary file immediately.",
+                ],
+                "footer": "y:Run  n/Esc:Cancel",
+                "on_confirm": run_cliff_suite,
+            }
+        elif ch in (ord("b"), ord("B")):
+            if TABS[state["tab"]][1] == "bench":
+                state["modal"] = {
+                    "kind": "confirm",
+                    "title": "Run Quick Benchmark Suite",
+                    "body": [
+                        "Runs seq R/W, 4K IOPS, metadata, archive extract, CPU SHA-256,",
+                        "jitter, RAM BW/latency, compress, DNS, loopback, ping, GPU wake.",
+                    ],
+                    "footer": "y:Run  n/Esc:Cancel",
+                    "on_confirm": run_quick_suite,
+                }
+            else:
+                def _do_bench() -> None:
+                    set_flash("Running 256 MiB temp write benchmark...", 10.0)
+                    _draw_screen(stdscr, state)
+                    res = actions.bench_ssd_write(256)
+                    state["bench_result"] = res
+                    if res.get("ok"):
+                        set_flash(f"SSD write bench: {res['write_mbs']} MB/s ({res['elapsed_s']}s)", 4.0)
+                    else:
+                        set_flash(f"Bench failed: {res.get('error')}", 4.0)
+                state["modal"] = {
+                    "kind": "confirm",
+                    "title": "Safe 256 MiB SSD Write Benchmark",
+                    "body": [
+                        "Writes 256 MiB of random bytes to a temp file in ~, calls fsync,",
+                        "measures real MB/s, and deletes the file immediately.",
+                    ],
+                    "footer": "y:Run  n/Esc:Cancel",
+                    "on_confirm": _do_bench,
+                }
         elif ch in (ord("c"), ord("C")):
             state["modal"] = {
                 "kind": "cleanup",
@@ -815,7 +983,11 @@ def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
                 ],
                 "footer": "1/2:Run  Esc/q:Close",
             }
-        elif ch in (ord("p"), ord("P")):
+        elif ch == ord("P"):
+            state["privileged"] = not state["privileged"]
+            set_flash(f"Privileged checks {'ON' if state['privileged'] else 'off'}", 2.5)
+            refresh()
+        elif ch == ord("p"):
             _, msg = actions.cycle_power_profile()
             set_flash(msg, 3.0)
             refresh()
@@ -830,21 +1002,9 @@ def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
         elif ch == ord(" "):
             state["paused"] = not state["paused"]
         elif ch in (ord("s"), ord("S")):
-            fname = f"ldiag-report-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
-            try:
-                with open(fname, "w", encoding="utf-8") as fh:
-                    json.dump(state["report"], fh, indent=2)
-                set_flash(f"Saved {fname}", 3.0)
-            except OSError as exc:
-                set_flash(f"Save failed: {exc}", 3.0)
+            _save_json()
         elif ch in (ord("m"), ord("M")):
-            fname = f"ldiag-report-{datetime.now().strftime('%Y%m%d-%H%M%S')}.md"
-            try:
-                with open(fname, "w", encoding="utf-8") as fh:
-                    fh.write(actions.render_markdown(state["report"]))
-                set_flash(f"Saved {fname}", 3.0)
-            except OSError as exc:
-                set_flash(f"Save failed: {exc}", 3.0)
+            _save_md()
 
         if not state["paused"] and (now - last_refresh) >= state["interval"]:
             refresh()
