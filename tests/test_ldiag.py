@@ -7,7 +7,7 @@ import json
 import unittest
 from contextlib import redirect_stdout
 
-from ldiag import actions, bench, cli, engine, rates, tui
+from ldiag import actions, bench, braille, cli, engine, rates, tui
 from ldiag.checks.memory import parse_meminfo
 from ldiag.checks.storage import parse_diskstats
 
@@ -92,6 +92,19 @@ class TestEngineAndCLI(unittest.TestCase):
         self.assertTrue(bench.bench_ram_latency(iters=10000)["ok"])
         self.assertTrue(bench.bench_zram_compress(size_mb=1)["ok"])
         self.assertTrue(bench.bench_loopback(size_mb=4)["ok"])
+
+    def test_braille_plot(self) -> None:
+        blk = braille.braille_plot([0.0, 25.0, 50.0, 75.0, 100.0], width=12, height=3, min_val=0.0, max_val=100.0)
+        self.assertEqual(len(blk), 3)
+        self.assertTrue(all(len(r) == 12 for r in blk))
+        rows = braille.braille_plot([0.0, 25.0, 50.0, 75.0, 100.0], width=12, height=3, min_val=0.0, max_val=100.0, mode="braille")
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(len(r) == 12 for r in rows))
+        for r in rows:
+            for ch in r:
+                self.assertTrue(0x2800 <= ord(ch) <= 0x28FF)
+        cur, avg, pk = braille.stats([10.0, 20.0, 30.0])
+        self.assertEqual((cur, avg, pk), (30.0, 20.0, 30.0))
 
     def test_tui_helpers_tabs_sort_and_search(self) -> None:
         self.assertEqual(tui.health_score({"CRIT": 0, "WARN": 0, "INFO": 0, "OK": 5}), 100)

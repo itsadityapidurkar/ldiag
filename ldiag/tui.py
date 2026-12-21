@@ -9,7 +9,7 @@ from collections import deque
 from datetime import datetime
 from typing import Any
 
-from ldiag import __version__, actions, bench, engine
+from ldiag import __version__, actions, bench, braille, engine
 from ldiag.rates import RateTracker
 
 SPARK_UNICODE = "▁▂▃▄▅▆▇█"
@@ -145,6 +145,15 @@ def _build_lines(
 
     elif tab_key == "thermals":
         th = checks["thermals"]
+        if hist_temp:
+            cur_t, avg_t, pk_t = braille.stats(hist_temp)
+            t_cp = 2 if cur_t < 75 else 3 if cur_t < 88 else 4
+            add(f"  Peak Temp Graph (30-100 C)   cur {cur_t:.1f} C   avg {avg_t:.1f} C   peak {pk_t:.1f} C", 1)
+            plot = braille.braille_plot(hist_temp, width=64, height=4, min_val=30.0, max_val=100.0)
+            y_labels = ("100C", " 77C", " 53C", " 30C")
+            for idx, prow in enumerate(plot):
+                add(f"  {y_labels[idx]} │{prow}", t_cp)
+            add("", 0)
         add("  Fans", 1)
         if th["fans"]:
             for f in th["fans"]:
@@ -450,6 +459,140 @@ def _draw_modal(stdscr: Any, title: str, body: list[str], footer: str) -> None:
     _safe_addstr(stdscr, y0 + mh - 1, x0, "╰" + f" {footer} ".center(mw - 2, "─")[: mw - 2] + "╯", border_attr)
 
 
+def _draw_panel(
+    stdscr: Any,
+    y: int,
+    x: int,
+    h: int,
+    w: int,
+    title: str,
+    border_cp: int,
+    body_lines: list[tuple[str, int]],
+) -> None:
+    if h < 3 or w < 12:
+        return
+    b_attr = curses.color_pair(border_cp)
+    t_str = f" {title} "
+    top = "╭─" + t_str + "─" * max(0, w - 4 - len(t_str)) + "╮"
+    _safe_addstr(stdscr, y, x, top[:w], b_attr | curses.A_BOLD)
+    inner_w = w - 2
+    for row in range(h - 2):
+        yy = y + 1 + row
+        _safe_addstr(stdscr, yy, x, "│", b_attr)
+        if row < len(body_lines):
+            txt, cp = body_lines[row]
+            attr = curses.color_pair(cp) if cp else 0
+            _safe_addstr(stdscr, yy, x + 1, txt[:inner_w], attr)
+        _safe_addstr(stdscr, yy, x + w - 1, "│", b_attr)
+    _safe_addstr(stdscr, y + h - 1, x, "╰" + "─" * (w - 2) + "╯", b_attr)
+
+
+def _draw_btop_overview(stdscr: Any, state: dict[str, Any], h: int, w: int) -> None:
+    """Render a btop-inspired 2x2 live Braille graph grid + compact Findings panel."""
+    report = state["report"]
+    checks = report["checks"]
+    rt = state["rates"] or {}
+    mem = checks["memory"]
+    th = checks["thermals"]
+    st = checks["storage"]
+    cg = checks["cpu_gpu"]
+
+    cpu_hist = list(state["hist_cpu"])
+    ram_hist = list(state["hist_ram"])
+    tmp_hist = list(state["hist_temp"])
+    dsk_hist = list(state["hist_disk_w"])
+
+    top_y = 5
+    avail_h = h - 7  # rows 5 .. h-3
+    # Keep at least 6 rows for Findings at the bottom
+    grid_h = min(14, max(12, avail_h - 8))
+    if grid_h % 2 == 1:
+        grid_h -= 1
+    box_h = grid_h // 2
+    graph_h = max(2, box_h - 4)
+
+    left_x = 2
+    gap = 1
+    total_w = w - 4
+    box_w_l = (total_w - gap) // 2
+    box_w_r = total_w - gap - box_w_l
+    right_x = left_x + box_w_l + gap
+    gw_l = max(10, box_w_l - 8)
+    gw_r = max(10, box_w_r - 8)
+
+    # Box 1: CPU
+    cur_c, avg_c, pk_c = braille.stats(cpu_hist)
+    c_cp = 2 if cur_c < 60 else 3 if cur_c < 85 else 4
+    c_plot = braille.braille_plot(cpu_hist, gw_l, graph_h, min_val=0.0, max_val=100.0)
+    c_lines: list[tuple[str, int]] = [
+        (f" cur {cur_c:>4.1f}%  avg {avg_c:>4.1f}%  peak {pk_c:>4.1f}%  load {' '.join(cg['loadavg'][:2])}", c_cp),
+    ]
+    for i, prow in enumerate(c_plot):
+        lbl = "100" if i == 0 else ("  0" if i == len(c_plot) - 1 else "   ")
+        c_lines.append((f" {lbl}│{prow}", c_cp))
+    c_lines.append((f" {cg['driver']} · {cg['power_profile']} · thr {cg.get('throttle', {}).get('core_throttle_events', 0)}", 5))
+    _draw_panel(stdscr, top_y, left_x, box_h, box_w_l, "CPU", c_cp, c_lines)
+
+    # Box 2: Memory & Swap
+    cur_r, avg_r, pk_r = braille.stats(ram_hist)
+    r_cp = 2 if cur_r < 75 else 3 if cur_r < 88 else 4
+    r_plot = braille.braille_plot(ram_hist, gw_r, graph_h, min_val=0.0, max_val=100.0)
+    zram = next((s for s in mem["swaps"] if "zram" in s["name"]), None)
+    z_txt = f"zram {zram['used_kb']/1024:.0f}M/{zram['size_kb']/(1024*1024):.1f}G" if zram else "no zram"
+    r_lines: list[tuple[str, int]] = [
+        (f" {cur_r:>4.1f}%  avail {mem['available_mib']:.0f}/{mem['total_mib']:.0f} MiB  avg {avg_r:.0f}%", r_cp),
+    ]
+    for i, prow in enumerate(r_plot):
+        lbl = "100" if i == 0 else ("  0" if i == len(r_plot) - 1 else "   ")
+        r_lines.append((f" {lbl}│{prow}", r_cp))
+    r_lines.append((f" {z_txt} · dirty {mem['dirty_mib']:.1f} MiB · pk {pk_r:.0f}%", 5))
+    _draw_panel(stdscr, top_y, right_x, box_h, box_w_r, "Memory & Swap", 1, r_lines)
+
+    # Box 3: Thermals & Fans
+    cur_t, avg_t, pk_t = braille.stats(tmp_hist)
+    t_cp = 2 if cur_t < 75 else 3 if cur_t < 88 else 4
+    t_plot = braille.braille_plot(tmp_hist, gw_l, graph_h, min_val=30.0, max_val=100.0)
+    fan_txt = "  ".join(f"{f['label']} {f['rpm']}" for f in th["fans"][:2]) or "no fans"
+    t_lines: list[tuple[str, int]] = [
+        (f" cur {cur_t:>4.1f} C  avg {avg_t:>4.1f} C  peak {pk_t:>4.1f} C", t_cp),
+    ]
+    for i, prow in enumerate(t_plot):
+        lbl = "100" if i == 0 else (" 30" if i == len(t_plot) - 1 else "   ")
+        t_lines.append((f" {lbl}│{prow}", t_cp))
+    t_lines.append((f" RPM: {fan_txt}", 5))
+    _draw_panel(stdscr, top_y + box_h, left_x, box_h, box_w_l, "Thermals & Fans", t_cp, t_lines)
+
+    # Box 4: Disk & Net I/O
+    d_max = max(max(dsk_hist, default=0.0), 10.0)
+    d_plot = braille.braille_plot(dsk_hist, gw_r, graph_h, min_val=0.0, max_val=d_max)
+    root_fs = next((f for f in st["filesystems"] if f["mount"] == "/"), None)
+    io_psi = mem["psi_io"].get("full", {}).get("avg300", 0.0)
+    io_cp = 2 if io_psi < 2 else 3 if io_psi < 5 else 4
+    d_lines: list[tuple[str, int]] = [
+        (f" R {rt.get('disk_read_mbs', 0.0):>4.1f} W {rt.get('disk_write_mbs', 0.0):>4.1f} MB/s  rx {rt.get('net_rx_kbs', 0.0):.0f} tx {rt.get('net_tx_kbs', 0.0):.0f} KB/s", 1),
+    ]
+    for i, prow in enumerate(d_plot):
+        lbl = f"{int(d_max):>3}" if i == 0 else ("  0" if i == len(d_plot) - 1 else "   ")
+        d_lines.append((f" {lbl}│{prow}", io_cp))
+    fs_txt = f"/ {root_fs['use_pct']}% ({root_fs['avail_kb']/(1024*1024):.0f}G free)" if root_fs else ""
+    d_lines.append((f" PSI {io_psi:.2f}% · {fs_txt}", 5))
+    _draw_panel(stdscr, top_y + box_h, right_x, box_h, box_w_r, "Disk & Net I/O", io_cp, d_lines)
+
+    # Compact Findings box below grid
+    fy = top_y + grid_h
+    fh = max(4, (h - 2) - fy)
+    f_items = [f for f in report["findings"] if (not state["warn_only"] or f["severity"] in ("CRIT", "WARN"))]
+    f_lines: list[tuple[str, int]] = []
+    for item in f_items:
+        sev = item["severity"]
+        cp = 4 if sev == "CRIT" else 3 if sev == "WARN" else 2 if sev == "OK" else 1
+        tag = "[ OK ]" if sev == "OK" else f"[{sev:<4}]"
+        f_lines.append((f" {tag} {item['title']}  ({item['category']})", cp))
+    if not f_lines:
+        f_lines.append((" All clear.", 2))
+    _draw_panel(stdscr, fy, left_x, fh, total_w, "Findings (a:Actions  Enter:Details)", 1, f_lines)
+
+
 def _draw_screen(stdscr: Any, state: dict[str, Any]) -> tuple[list[tuple[int, int, int]], list[tuple[str, int, dict[str, Any] | None]]]:
     stdscr.erase()
     h, w = stdscr.getmaxyx()
@@ -510,28 +653,36 @@ def _draw_screen(stdscr: Any, state: dict[str, Any]) -> tuple[list[tuple[int, in
         search=state["search"],
     )
     body_h = h - 7
-    if rows:
-        state["cursor"] = max(0, min(state["cursor"], len(rows) - 1))
-        if state["cursor"] < state["scroll"]:
-            state["scroll"] = state["cursor"]
-        elif state["cursor"] >= state["scroll"] + body_h:
-            state["scroll"] = state["cursor"] - body_h + 1
-    max_scroll = max(0, len(rows) - body_h)
-    state["scroll"] = max(0, min(state["scroll"], max_scroll))
-    visible = rows[state["scroll"] : state["scroll"] + body_h]
+    if tab_key == "overview" and not state["search"] and w >= 96 and h >= 25:
+        for r_idx in range(body_h):
+            y = 5 + r_idx
+            _safe_addstr(stdscr, y, 0, "│", border_attr)
+            _safe_border_right(stdscr, y, "│", border_attr)
+        _draw_btop_overview(stdscr, state, h, w)
+        visible = rows[:body_h]
+    else:
+        if rows:
+            state["cursor"] = max(0, min(state["cursor"], len(rows) - 1))
+            if state["cursor"] < state["scroll"]:
+                state["scroll"] = state["cursor"]
+            elif state["cursor"] >= state["scroll"] + body_h:
+                state["scroll"] = state["cursor"] - body_h + 1
+        max_scroll = max(0, len(rows) - body_h)
+        state["scroll"] = max(0, min(state["scroll"], max_scroll))
+        visible = rows[state["scroll"] : state["scroll"] + body_h]
 
-    inner_w = max(1, w - 3)
-    for r_idx in range(body_h):
-        y = 5 + r_idx
-        _safe_addstr(stdscr, y, 0, "│", border_attr)
-        if r_idx < len(visible):
-            txt, cp, _ = visible[r_idx]
-            abs_idx = state["scroll"] + r_idx
-            attr = curses.color_pair(cp) if cp else 0
-            if abs_idx == state["cursor"] and state["cursor_visible"]:
-                attr = attr | curses.A_REVERSE
-            _safe_addstr(stdscr, y, 1, txt[:inner_w].ljust(inner_w) if (abs_idx == state["cursor"] and state["cursor_visible"]) else txt[:inner_w], attr)
-        _safe_border_right(stdscr, y, "│", border_attr)
+        inner_w = max(1, w - 3)
+        for r_idx in range(body_h):
+            y = 5 + r_idx
+            _safe_addstr(stdscr, y, 0, "│", border_attr)
+            if r_idx < len(visible):
+                txt, cp, _ = visible[r_idx]
+                abs_idx = state["scroll"] + r_idx
+                attr = curses.color_pair(cp) if cp else 0
+                if abs_idx == state["cursor"] and state["cursor_visible"]:
+                    attr = attr | curses.A_REVERSE
+                _safe_addstr(stdscr, y, 1, txt[:inner_w].ljust(inner_w) if (abs_idx == state["cursor"] and state["cursor_visible"]) else txt[:inner_w], attr)
+            _safe_border_right(stdscr, y, "│", border_attr)
 
     _safe_addstr(stdscr, h - 2, 0, "╰" + "─" * (w - 2) + "╯", border_attr)
     flash = state["flash"] if time.monotonic() < state["flash_until"] else ""
@@ -544,7 +695,7 @@ def _draw_screen(stdscr: Any, state: dict[str, Any]) -> tuple[list[tuple[int, in
         s_tag = f"  Search:'{state['search']}'" if state["search"] else ""
         footer = f" 1-9/Click:Tabs  a:Actions  /:Find  Enter:Details  f:Warn({filt})  q:Quit{s_tag}"
         _safe_addstr(stdscr, h - 1, 0, footer, curses.color_pair(5))
-        if len(rows) > body_h:
+        if not (tab_key == "overview" and not state["search"] and w >= 96 and h >= 25) and len(rows) > body_h:
             pos = f"{state['scroll'] + 1}-{state['scroll'] + len(visible)}/{len(rows)}"
             _safe_addstr(stdscr, h - 1, w - len(pos) - 2, pos, curses.color_pair(1))
 
@@ -582,9 +733,11 @@ def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
         "warn_only": False,
         "paused": False,
         "interval": max(0.5, interval),
-        "hist_ram": deque(maxlen=40),
-        "hist_temp": deque(maxlen=40),
-        "hist_io": deque(maxlen=40),
+        "hist_cpu": deque(maxlen=120),
+        "hist_ram": deque(maxlen=120),
+        "hist_temp": deque(maxlen=120),
+        "hist_io": deque(maxlen=120),
+        "hist_disk_w": deque(maxlen=120),
         "rates": {},
         "app_sort": "rss",
         "fs_sort": "use_pct",
@@ -607,12 +760,15 @@ def _curses_main(stdscr: Any, interval: float, privileged: bool) -> int:
     def refresh() -> None:
         rep = engine.run_all(privileged=state["privileged"])
         state["report"] = rep
-        state["rates"] = tracker.sample()
+        rt = tracker.sample()
+        state["rates"] = rt
+        state["hist_cpu"].append(rt.get("cpu_pct", 0.0))
         state["hist_ram"].append(rep["checks"]["memory"]["used_pct"])
         max_t = max((t["temp_c"] for t in rep["checks"]["thermals"]["temps"]), default=0.0)
         state["hist_temp"].append(max_t)
         io_p = rep["checks"]["memory"]["psi_io"].get("full", {}).get("avg300", 0.0)
         state["hist_io"].append(io_p)
+        state["hist_disk_w"].append(rt.get("disk_write_mbs", 0.0))
 
     def run_quick_suite() -> None:
         set_flash("Running quick benchmark suite (seq R/W, 4K, CPU, RAM, net)...", 20.0)
