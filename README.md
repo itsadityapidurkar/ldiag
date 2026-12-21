@@ -71,7 +71,7 @@ Packaging manifests are included in [`packaging/`](packaging/) and ready for the
 
 | Channel | Config in repo | Planned install command (after publish) |
 | :--- | :--- | :--- |
-| **PyPI** | [`pyproject.toml`](pyproject.toml) | `pipx install ldiag` or `pip install ldiag` |
+| **PyPI** | Live on [PyPI](https://pypi.org/project/ldiag-cli/) | `pipx install ldiag-cli` or `pip install ldiag-cli` |
 | **npm** | [`packaging/npm/`](packaging/npm/) | `npx ldiag` or `npm install -g ldiag` |
 | **Homebrew** | [`packaging/homebrew/ldiag.rb`](packaging/homebrew/ldiag.rb) | `brew install itsadityapidurkar/ldiag/ldiag` |
 | **Arch Linux (AUR)** | [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) | `yay -S ldiag` |

@@ -1,9 +1,9 @@
 [project]
-name = "ldiag"
+name = "ldiag-cli"
 version = "0.1.0"
 description = "Checks what's slowing down, heating up, or filling up your Linux machine. Python stdlib only."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
 requires-python = ">=3.10"
 authors = [{ name = "Aditya Pidurkar" }]
 keywords = ["linux", "diagnostics", "hardware", "benchmark", "tui", "cli", "nvme", "luks", "thermals"]
@@ -13,7 +13,6 @@ classifiers = [
   "Environment :: Console :: Curses",
   "Intended Audience :: System Administrators",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
@@ -36,7 +35,7 @@ Issues = "https://github.com/itsadityapidurkar/ldiag/issues"
 ldiag = "ldiag.cli:main"
 
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
