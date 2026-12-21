@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="682" viewBox="0 0 2048 682"><title>ldiag</title><rect width="2048" height="682" fill="#0D1017"/><g fill="none" stroke="#EDF1F5" stroke-linecap="round" stroke-linejoin="round">
+<g id="terminal" stroke-width="7.5">
+<rect x="396" y="184.5" width="359" height="324" rx="61"/>
+<path d="M443 231.5 486 256 443 281 M506.5 276.5H556" stroke-width="8"/>
+<path stroke="#05B9DE" stroke-width="7" d="M421 411.5H486L506 331 528 458 540 411.5H730"/>
+<g fill="#0AB27B" stroke="none">
+<rect x="623.5" y="350.5" width="15.5" height="39" rx="4"/>
+<rect x="660.5" y="328" width="15.5" height="61.5" rx="4"/>
+<rect x="698" y="297" width="15.5" height="92.5" rx="4"/>
+</g></g>
+<g id="wordmark" stroke-width="20">
+<path id="l" d="M855 253H879Q885.5 253 885.5 260V372A28 28 0 0 0 913.5 400H948"/>
+<path id="d" d="M1117 253V400H1042A29 29 0 0 1 1013 371V326A29 29 0 0 1 1042 297H1088A29 29 0 0 1 1117 326"/>
+<path id="i" d="M1194 297H1239.5V400M1193.5 400H1284"/>
+<rect x="1223" y="242" width="27" height="25.5" rx="5" stroke="none" fill="#EDF1F5"/>
+<path id="a" d="M1364 305Q1371 297 1384 297H1427A29 29 0 0 1 1456 326V400H1381A30 29.7 0 0 1 1381 340.6H1427Q1456 340.6 1456 366"/>
+<path id="g" d="M1645.5 297H1565A29.5 29.5 0 0 0 1535.5 326.5V370.5A29.5 29.5 0 0 0 1565 400H1645.5M1645.5 297V426A29 29 0 0 1 1616.5 455H1542"/>
+</g></g></svg>

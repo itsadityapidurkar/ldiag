@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><title>ldiag</title><rect width="1024" height="1024" fill="#0D1017"/><g transform="translate(64 64) scale(2)"><g transform="translate(-351.5 -122.5)" fill="none" stroke="#EDF1F5" stroke-linecap="round" stroke-linejoin="round">
+<g id="terminal" stroke-width="12">
+<rect x="396" y="184.5" width="359" height="324" rx="61"/>
+<path d="M443 231.5 486 256 443 281 M506.5 276.5H556" stroke-width="13"/>
+<path stroke="#05B9DE" stroke-width="12" d="M421 411.5H486L506 331 528 458 540 411.5H730"/>
+<g fill="#0AB27B" stroke="none">
+<rect x="623.5" y="350.5" width="15.5" height="39" rx="4"/>
+<rect x="660.5" y="328" width="15.5" height="61.5" rx="4"/>
+<rect x="698" y="297" width="15.5" height="92.5" rx="4"/>
+</g></g>
+</g></g></svg>
