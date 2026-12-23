@@ -101,3 +101,26 @@ def stats(values: list[float]) -> tuple[float, float, float]:
     if not values:
         return (0.0, 0.0, 0.0)
     return (values[-1], sum(values) / len(values), max(values))
+
+
+_FAN_FRAMES = ("|", "/", "─", "\\")
+
+
+def fan_frame(rpm: int, now: float | None = None) -> str:
+    """Return a single-character fan blade frame that spins proportionally to RPM."""
+    if rpm <= 0:
+        return "·"
+    import time as _time
+
+    t = _time.monotonic() if now is None else now
+    # Higher RPM advances frames faster (e.g. 1200 RPM ~ 1 rev/s, 4800 RPM ~ 4 rev/s)
+    steps_per_sec = max(1.0, min(16.0, rpm / 600.0))
+    idx = int(t * steps_per_sec) % len(_FAN_FRAMES)
+    return _FAN_FRAMES[idx]
+
+
+def fan_pct(rpm: int, max_rpm: int = 6000) -> float:
+    """Estimate fan speed percentage against a typical laptop max RPM."""
+    if rpm <= 0 or max_rpm <= 0:
+        return 0.0
+    return max(0.0, min(100.0, (rpm / max_rpm) * 100.0))

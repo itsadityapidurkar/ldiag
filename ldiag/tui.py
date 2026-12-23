@@ -158,7 +158,12 @@ def _build_lines(
         if th["fans"]:
             for f in th["fans"]:
                 name = f"{f['chip']}/{f['label']}"
-                add(f"    {name:<22} {f['rpm']:>6} RPM", 2 if f["rpm"] > 0 else 3)
+                rpm = f["rpm"]
+                pct = braille.fan_pct(rpm)
+                spin = braille.fan_frame(rpm)
+                cp = 5 if rpm <= 0 else 2 if pct < 55 else 3 if pct < 82 else 4
+                state_lbl = "idle" if rpm <= 0 else "low" if pct < 40 else "mid" if pct < 70 else "high" if pct < 90 else "max"
+                add(f"    [{spin}] {name:<18} {rpm:>5} RPM  {_bar(pct, 16)}  {pct:>3.0f}%  ({state_lbl})", cp)
         else:
             add("    No fan RPM sensors exposed by hwmon.", 5)
         add("", 0)
@@ -552,14 +557,14 @@ def _draw_btop_overview(stdscr: Any, state: dict[str, Any], h: int, w: int) -> N
     cur_t, avg_t, pk_t = braille.stats(tmp_hist)
     t_cp = 2 if cur_t < 75 else 3 if cur_t < 88 else 4
     t_plot = braille.braille_plot(tmp_hist, gw_l, graph_h, min_val=30.0, max_val=100.0)
-    fan_txt = "  ".join(f"{f['label']} {f['rpm']}" for f in th["fans"][:2]) or "no fans"
+    fan_txt = "  ".join(f"[{braille.fan_frame(f['rpm'])}] {f['label']} {f['rpm']}" for f in th["fans"][:2]) or "no fans"
     t_lines: list[tuple[str, int]] = [
         (f" cur {cur_t:>4.1f} C  avg {avg_t:>4.1f} C  peak {pk_t:>4.1f} C", t_cp),
     ]
     for i, prow in enumerate(t_plot):
         lbl = "100" if i == 0 else (" 30" if i == len(t_plot) - 1 else "   ")
         t_lines.append((f" {lbl}│{prow}", t_cp))
-    t_lines.append((f" RPM: {fan_txt}", 5))
+    t_lines.append((f" {fan_txt}", 5))
     _draw_panel(stdscr, top_y + box_h, left_x, box_h, box_w_l, "Thermals & Fans", t_cp, t_lines)
 
     # Box 4: Disk & Net I/O

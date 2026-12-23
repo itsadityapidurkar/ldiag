@@ -105,6 +105,11 @@ class TestEngineAndCLI(unittest.TestCase):
                 self.assertTrue(0x2800 <= ord(ch) <= 0x28FF)
         cur, avg, pk = braille.stats([10.0, 20.0, 30.0])
         self.assertEqual((cur, avg, pk), (30.0, 20.0, 30.0))
+        self.assertEqual(braille.fan_frame(0, now=1.0), "·")
+        self.assertIn(braille.fan_frame(3600, now=1.2), ("|", "/", "─", "\\"))
+        self.assertEqual(braille.fan_pct(0), 0.0)
+        self.assertEqual(braille.fan_pct(3000, max_rpm=6000), 50.0)
+        self.assertEqual(braille.fan_pct(9000, max_rpm=6000), 100.0)
 
     def test_tui_helpers_tabs_sort_and_search(self) -> None:
         self.assertEqual(tui.health_score({"CRIT": 0, "WARN": 0, "INFO": 0, "OK": 5}), 100)
