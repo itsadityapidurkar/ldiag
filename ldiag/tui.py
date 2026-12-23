@@ -167,28 +167,28 @@ def _build_lines(
                 row_cp = max(c for c in fan_colors if c != 5)
             def _tier(rpm: int) -> str:
                 p = braille.fan_pct(rpm)
-                return f"{p:.0f}% " + ("idle" if rpm <= 0 else "low" if p < 40 else "mid" if p < 70 else "high" if p < 90 else "max")
+                return "idle" if rpm <= 0 else "low" if p < 40 else "mid" if p < 70 else "high" if p < 90 else "max"
             # Outer dual-fan GPU-style cooling shroud
-            cell_w = 13
-            gap = "  "
-            inner_w = len(shown) * cell_w + (len(shown) - 1) * len(gap) + 2
-            hdr = " COOLING SHROUD "
-            top = "  ╔═" + hdr + "═" * max(0, inner_w - len(hdr) - 1) + "╗"
-            mid = "  ╠" + "═" * inner_w + "╣"
-            bot = "  ╚" + "═" * inner_w + "╝"
+            cell_w = 15
+            gap = "   "
+            inner_w = len(shown) * cell_w + (len(shown) - 1) * len(gap) + 4
+            hdr = " COOLING "
+            top = "  ╭─" + hdr + "─" * max(0, inner_w - len(hdr) - 1) + "╮"
+            mid = "  ├" + "─" * inner_w + "┤"
+            bot = "  ╰" + "─" * inner_w + "╯"
             add(top, 1)
             for line_idx in range(len(arts[0])):
                 combined = gap.join(a[line_idx] for a in arts)
-                add(f"  ║ {combined} ║", row_cp)
+                add(f"  │  {combined}  │", row_cp)
             lbl_row = gap.join(f"{f['label']:^{cell_w}}" for f in shown)
             rpm_row = gap.join(f"{str(f['rpm']) + ' RPM':^{cell_w}}" for f in shown)
-            bar_row = gap.join(f"{_bar(braille.fan_pct(f['rpm']), 11):^{cell_w}}" for f in shown)
+            bar_row = gap.join(f"{_bar(braille.fan_pct(f['rpm']), 10)} {braille.fan_pct(f['rpm']):>3.0f}%" for f in shown)
             pct_row = gap.join(f"{_tier(f['rpm']):^{cell_w}}" for f in shown)
             add(mid, 1)
-            add(f"  ║ {lbl_row} ║", 0)
-            add(f"  ║ {rpm_row} ║", row_cp)
-            add(f"  ║ {bar_row} ║", row_cp)
-            add(f"  ║ {pct_row} ║", 5)
+            add(f"  │  {lbl_row}  │", 0)
+            add(f"  │  {rpm_row}  │", row_cp)
+            add(f"  │  {bar_row}  │", row_cp)
+            add(f"  │  {pct_row}  │", 5)
             add(bot, 1)
         else:
             add("    No fan RPM sensors exposed by hwmon.", 5)
