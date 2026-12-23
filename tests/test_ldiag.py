@@ -110,6 +110,9 @@ class TestEngineAndCLI(unittest.TestCase):
         self.assertEqual(braille.fan_pct(0), 0.0)
         self.assertEqual(braille.fan_pct(3000, max_rpm=6000), 50.0)
         self.assertEqual(braille.fan_pct(9000, max_rpm=6000), 100.0)
+        art = braille.fan_art(3600, now=1.0)
+        self.assertEqual(len(art), 7)
+        self.assertTrue(all(len(line) == 13 for line in art))
 
     def test_tui_helpers_tabs_sort_and_search(self) -> None:
         self.assertEqual(tui.health_score({"CRIT": 0, "WARN": 0, "INFO": 0, "OK": 5}), 100)

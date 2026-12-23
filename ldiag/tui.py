@@ -156,14 +156,40 @@ def _build_lines(
             add("", 0)
         add("  Fans", 1)
         if th["fans"]:
-            for f in th["fans"]:
-                name = f"{f['chip']}/{f['label']}"
-                rpm = f["rpm"]
-                pct = braille.fan_pct(rpm)
-                spin = braille.fan_frame(rpm)
-                cp = 5 if rpm <= 0 else 2 if pct < 55 else 3 if pct < 82 else 4
-                state_lbl = "idle" if rpm <= 0 else "low" if pct < 40 else "mid" if pct < 70 else "high" if pct < 90 else "max"
-                add(f"    [{spin}] {name:<18} {rpm:>5} RPM  {_bar(pct, 16)}  {pct:>3.0f}%  ({state_lbl})", cp)
+            shown = th["fans"][:4]
+            arts = [braille.fan_art(f["rpm"]) for f in shown]
+            fan_colors = [
+                5 if f["rpm"] <= 0 else 2 if braille.fan_pct(f["rpm"]) < 55 else 3 if braille.fan_pct(f["rpm"]) < 82 else 4
+                for f in shown
+            ]
+            row_cp = max(fan_colors) if fan_colors else 2
+            if 5 in fan_colors and len(set(fan_colors)) > 1:
+                row_cp = max(c for c in fan_colors if c != 5)
+            def _tier(rpm: int) -> str:
+                p = braille.fan_pct(rpm)
+                return f"{p:.0f}% " + ("idle" if rpm <= 0 else "low" if p < 40 else "mid" if p < 70 else "high" if p < 90 else "max")
+            # Outer dual-fan GPU-style cooling shroud
+            cell_w = 13
+            gap = "  "
+            inner_w = len(shown) * cell_w + (len(shown) - 1) * len(gap) + 2
+            hdr = " COOLING SHROUD "
+            top = "  ╔═" + hdr + "═" * max(0, inner_w - len(hdr) - 1) + "╗"
+            mid = "  ╠" + "═" * inner_w + "╣"
+            bot = "  ╚" + "═" * inner_w + "╝"
+            add(top, 1)
+            for line_idx in range(len(arts[0])):
+                combined = gap.join(a[line_idx] for a in arts)
+                add(f"  ║ {combined} ║", row_cp)
+            lbl_row = gap.join(f"{f['label']:^{cell_w}}" for f in shown)
+            rpm_row = gap.join(f"{str(f['rpm']) + ' RPM':^{cell_w}}" for f in shown)
+            bar_row = gap.join(f"{_bar(braille.fan_pct(f['rpm']), 11):^{cell_w}}" for f in shown)
+            pct_row = gap.join(f"{_tier(f['rpm']):^{cell_w}}" for f in shown)
+            add(mid, 1)
+            add(f"  ║ {lbl_row} ║", 0)
+            add(f"  ║ {rpm_row} ║", row_cp)
+            add(f"  ║ {bar_row} ║", row_cp)
+            add(f"  ║ {pct_row} ║", 5)
+            add(bot, 1)
         else:
             add("    No fan RPM sensors exposed by hwmon.", 5)
         add("", 0)

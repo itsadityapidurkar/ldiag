@@ -124,3 +124,55 @@ def fan_pct(rpm: int, max_rpm: int = 6000) -> float:
     if rpm <= 0 or max_rpm <= 0:
         return 0.0
     return max(0.0, min(100.0, (rpm / max_rpm) * 100.0))
+
+
+_FAN_ART_FRAMES: tuple[tuple[str, ...], ...] = (
+    (
+        "  ╭───────╮  ",
+        " │    █    │ ",
+        " │    █    │ ",
+        " │ ▀▀▀●▀▀▀ │ ",
+        " │    █    │ ",
+        " │    █    │ ",
+        "  ╰───────╯  ",
+    ),
+    (
+        "  ╭───────╮  ",
+        " │   ▄     │ ",
+        " │    █  ▄ │ ",
+        " │  ▄ ● ▀  │ ",
+        " │ ▀  █    │ ",
+        " │     ▀   │ ",
+        "  ╰───────╯  ",
+    ),
+    (
+        "  ╭───────╮  ",
+        " │  ╲   ╱  │ ",
+        " │   ╲ ╱   │ ",
+        " │    ●    │ ",
+        " │   ╱ ╲   │ ",
+        " │  ╱   ╲  │ ",
+        "  ╰───────╯  ",
+    ),
+    (
+        "  ╭───────╮  ",
+        " │     ▄   │ ",
+        " │ ▄  █    │ ",
+        " │  ▀ ● ▄  │ ",
+        " │    █  ▀ │ ",
+        " │   ▀     │ ",
+        "  ╰───────╯  ",
+    ),
+)
+
+
+def fan_art(rpm: int, now: float | None = None) -> list[str]:
+    """Return a 7-line circular fan widget whose 4 blades spin with RPM."""
+    if rpm <= 0:
+        return list(_FAN_ART_FRAMES[0])
+    import time as _time
+
+    t = _time.monotonic() if now is None else now
+    steps_per_sec = max(1.0, min(16.0, rpm / 550.0))
+    idx = int(t * steps_per_sec) % len(_FAN_ART_FRAMES)
+    return list(_FAN_ART_FRAMES[idx])
